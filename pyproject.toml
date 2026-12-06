@@ -1,0 +1,103 @@
+[project]
+name = "repohub"
+version = "0.13.0"
+description = "Tools for cataloging the GitHub repositories of an account"
+authors = [
+    {name = "gitronald", email = "gitronald@users.noreply.github.com"}
+]
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+keywords = ["github", "repositories", "catalog", "sqlite", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+dependencies = [
+    "pygithub>=2.6.0",
+    "typer>=0.9.0",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.2.4",
+]
+
+[project.urls]
+repository = "https://github.com/gitronald/repohub"
+issues = "https://github.com/gitronald/repohub/issues"
+changelog = "https://github.com/gitronald/repohub/blob/main/CHANGELOG.md"
+
+[project.scripts]
+repohub = "repohub.cli:main"
+
+# repotemplates release stamp, set by init.sh and install-template; inert to consumers.
+[tool.repotemplates]
+version = "0.18.0"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist]
+# Ship only what a PyPI consumer needs; a leading "/" anchors each path to the root.
+# hatchling always adds pyproject.toml, PKG-INFO, and .gitignore, so keep secrets out of them.
+only-include = [
+    "/repohub",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE",
+]
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.6.0",
+    "pyrefly>=1.3.2",
+    "pytest>=9.1.1",
+    "pytest-cov",
+    # Same minor as the ruff-pre-commit rev in .pre-commit-config.yaml; bump the two together.
+    "ruff>=0.17,<0.18",
+]
+
+[tool.ruff]
+target-version = "py314"
+# ruff formats Python fences in Markdown; keep it off plans and the changelog.
+extend-exclude = [".planners/", "CHANGELOG.md"]
+
+[tool.ruff.lint]
+select = [
+    "F",    # pyflakes
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "I",    # isort (import sorting)
+    "UP",   # pyupgrade (modern Python idioms)
+]
+
+[tool.pyrefly]
+preset = "strict"
+python-version = "3.14"
+project-includes = ["."]
+project-excludes = ["**/__pycache__", "**/.venv"]
+
+# tests/ stays type-checked, but unannotated pytest fixture params don't fail implicit-any.
+[[tool.pyrefly.sub-config]]
+matches = "tests/**"
+
+[tool.pyrefly.sub-config.errors]
+implicit-any = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov --cov-report=term-missing"
+
+[tool.coverage.run]
+source = ["repohub"]
+branch = true
+
+[tool.coverage.report]
+skip_empty = true
+fail_under = 85
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+    "if TYPE_CHECKING:",
+]

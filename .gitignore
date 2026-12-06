@@ -1,0 +1,27 @@
+.claude/*
+!.claude/CLAUDE.md
+.hypothesis/
+.pytest_cache/
+.ruff_cache/
+.venv/
+.vscode/
+.worktrees/
+
+__pycache__/
+*.pyc
+*.pyo
+build/
+dist/
+*.egg-info/
+
+.DS_Store
+
+.coverage
+.coverage.*
+
+.env
+.env.*
+!.env.example
+
+# Catalog output of a run from the clone.
+data/
