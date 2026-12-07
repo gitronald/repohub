@@ -16,8 +16,8 @@ classifiers = [
 ]
 dependencies = [
     "pygithub>=2.6.0",
-    "typer>=0.9.0",
-    "pyyaml>=6.0",
+    "typer>=0.16.0",
+    "pyyaml>=6.0.3",
     "python-dotenv>=1.2.4",
 ]
 
