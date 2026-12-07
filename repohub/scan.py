@@ -16,8 +16,15 @@ from .progress import Progress
 
 
 def _git(repo_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run git in a repo. Output that is not UTF-8 is read with replacements.
+
+    A commit holds whatever bytes its author's tools wrote, in any encoding.
+    """
     return subprocess.run(
-        ["git", "-C", str(repo_path), *args], capture_output=True, text=True
+        ["git", "-C", str(repo_path), *args],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 

@@ -611,3 +611,40 @@ def test_scan_drops_a_branch_deleted_from_the_clone(git_repo, db_path, sample_re
         names = [row[0] for row in conn.execute("SELECT name FROM branches")]
     assert "gone" not in names
     assert len(names) == 1
+
+
+def _raw_commit(repo_dir, message: bytes) -> str:
+    """Write a commit object byte for byte and move the current branch to it.
+
+    `git commit` re-encodes what it is given, so bytes that are not UTF-8 only
+    reach a commit this way.
+    """
+    tree = _run(repo_dir, "rev-parse", "HEAD^{tree}").encode()
+    parent = _run(repo_dir, "rev-parse", "HEAD").encode()
+    ident = b"Test User <test@example.com> 1700000000 +0000"
+    body = b"tree %s\nparent %s\nauthor %s\ncommitter %s\n\n%s\n" % (
+        tree,
+        parent,
+        ident,
+        ident,
+        message,
+    )
+    result = subprocess.run(
+        ["git", "-C", str(repo_dir), "hash-object", "-t", "commit", "-w", "--stdin"],
+        input=body,
+        capture_output=True,
+        check=True,
+    )
+    sha = result.stdout.decode().strip()
+    _run(repo_dir, "update-ref", "HEAD", sha)
+    return sha
+
+
+def test_git_log_reads_a_commit_that_is_not_utf8(git_repo):
+    """Bytes that are not UTF-8 are replaced, not a reason to stop the scan."""
+    sha = _raw_commit(git_repo, b"caf\xe9 au lait")
+
+    newest = get_git_log(git_repo)[0]
+
+    assert newest["sha"] == sha
+    assert newest["message"] == "caf� au lait"
