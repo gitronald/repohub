@@ -81,13 +81,15 @@ class GitHubClient:
         a repo under more than one keeps the first, so precedence follows that
         order. With ``owner_only`` only the first runs. For any other user only
         public owned repos are visible, tagged ``owner``, and the last value is
-        false: such a listing says nothing about private repos. Logins are
+        false: such a listing says nothing about private repos. The same goes
+        for any user when there is no token. Logins are
         compared without regard to case, as GitHub does. An error identifying
         the token's user propagates: a run that cannot tell who it is must not
         go on to delete anything.
         """
         affiliations = list(AFFILIATIONS[:1] if owner_only else AFFILIATIONS)
-        candidate = self.client.get_user()
+        # With no token there is no account to ask after, and asking is a 401.
+        candidate = self.client.get_user() if self.token else None
         if not (
             isinstance(candidate, AuthenticatedUser)
             and candidate.login.casefold() == username.casefold()

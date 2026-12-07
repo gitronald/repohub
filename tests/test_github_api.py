@@ -191,6 +191,38 @@ def test_list_repos_of_another_account_cannot_see_private_repos(monkeypatch):
     assert sees_private is False
 
 
+class StubLazyAccount:
+    """What PyGithub hands back for the token's account before any request.
+
+    Reading ``login`` is the request, and with no token GitHub answers 401.
+    """
+
+    @property
+    def login(self) -> str:
+        raise GithubException(401, {"message": "Requires authentication"}, None)
+
+
+class StubAnonymousGithub:
+    def get_user(self, login: str | None = None):
+        return StubLazyAccount() if login is None else StubOtherUser()
+
+
+def test_list_repos_without_a_token_lists_the_named_account(monkeypatch):
+    """With no token there is no account to ask after: the named one is listed."""
+    import repohub.github_api as module
+
+    monkeypatch.setattr(module, "AuthenticatedUser", StubLazyAccount)
+    client = GitHubClient()
+    assert client.token is None
+    client.client = StubAnonymousGithub()  # type: ignore[assignment]
+
+    listing, affiliations, sees_private = client.list_repos("someone")
+
+    assert listing == []
+    assert affiliations == ["owner"]
+    assert sees_private is False
+
+
 class StubReadmeRepo:
     def __init__(self, status: int):
         self.status = status

@@ -68,6 +68,10 @@ look, so pass it on with `export GITHUB_TOKEN=$(gh auth token)`. Private repos
 are listed only for the account the token belongs to: without a token, or for
 any other account, repohub sees public repos alone.
 
+A run without a token needs `GITHUB_USER` or `--user` to name the account.
+GitHub allows such a run 60 requests an hour, which covers a few repos: a run
+that needs more waits for the limit to reset.
+
 ```
 repohub config set REPOHUB_DATA_DIR ~/data/repohub    # write it to the config file
 repohub config                                        # print the resolved settings
