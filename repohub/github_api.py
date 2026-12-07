@@ -242,13 +242,14 @@ class GitHubClient:
 
         Any other API error propagates rather than yielding ``None``: the caller
         decides whether the repo counts as fetched, and a README already stored
-        is not blanked by a request that failed.
+        is not blanked by a request that failed. Bytes that are not UTF-8 are
+        replaced: an error here would repeat on every run.
         """
         try:
             readme = repo.get_readme()
         except UnknownObjectException:
             return None
-        return readme.decoded_content.decode("utf-8")
+        return readme.decoded_content.decode("utf-8", errors="replace")
 
     def get_rate_limit(self) -> dict[str, Any]:
         """Get current rate limit status."""

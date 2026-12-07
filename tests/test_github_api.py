@@ -258,6 +258,23 @@ def test_readme_request_that_fails_raises():
         GitHubClient(token="t").get_readme_content(repo)
 
 
+class StubLatinReadmeRepo:
+    """A repo whose README is not UTF-8."""
+
+    def get_readme(self):
+        class Readme:
+            decoded_content = b"caf\xe9"
+
+        return Readme()
+
+
+def test_readme_that_is_not_utf8_is_read_with_replacements():
+    """Otherwise the repo would fail, and be fetched in full again, on every run."""
+    repo: Any = StubLatinReadmeRepo()
+
+    assert GitHubClient(token="t").get_readme_content(repo) == "caf\ufffd"
+
+
 class StubListedRepo:
     """A repo as the listing returns it; reading ``parent`` costs a request."""
 
