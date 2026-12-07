@@ -202,29 +202,33 @@ def _fill_branches(conn: sqlite3.Connection, source: str, target: str) -> int:
 
 
 @contextmanager
-def _naming(path: Path, problem: str) -> Generator[None]:
+def _naming(path: Path, problem: str = "") -> Generator[None]:
     """Turn a SQLite error met while working on ``path`` into a ``LoadError``."""
     try:
         yield
     except sqlite3.Error as error:
-        raise LoadError(f"{path} {problem}: {error}") from error
+        raise LoadError(f"{path}{problem}: {error}") from error
 
 
 def _build_from_dump(temp: Path, sql_path: Path, data: bytes) -> None:
     """Build a database at ``temp`` from a dump's bytes, with any table it lacks.
 
     A dump is one transaction, so one cut short before its ``COMMIT`` would
-    build an empty database without an error: it is refused instead.
+    build an empty database without an error, and so would an empty file: both
+    are refused instead.
     """
     try:
         script = data.decode("utf-8")
     except UnicodeDecodeError as error:
         raise LoadError(f"{sql_path} is not UTF-8 text: {error}") from error
-    with _naming(sql_path, "is not a dump repohub can load"):
-        with get_connection(temp) as conn:
+    with _naming(temp), get_connection(temp) as conn:
+        with _naming(sql_path, " is not a dump repohub can load"):
             conn.executescript(script)
-            if conn.in_transaction:
-                raise LoadError(f"{sql_path} is cut short: it has no final COMMIT")
+        if conn.in_transaction:
+            raise LoadError(f"{sql_path} is cut short: it has no final COMMIT")
+        if not _columns(conn, "main", "repositories"):
+            raise LoadError(f"{sql_path} holds no catalog: it is not a repohub dump")
+    with _naming(temp):
         init_db(temp)
 
 
@@ -270,7 +274,7 @@ def load_dump(db_path: Path, *, dump_only: bool = False) -> str:
     data = sql_path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     existing = db_path.exists()
-    with _naming(db_path, "cannot be read as a database"):
+    with _naming(db_path):
         if existing and not dump_only and _recorded_hash(db_path) == digest:
             return "already matches the dump"
 
@@ -279,7 +283,7 @@ def load_dump(db_path: Path, *, dump_only: bool = False) -> str:
     kept_local = kept_languages = kept_branches = 0
     try:
         _build_from_dump(temp, sql_path, data)
-        with _naming(db_path, "cannot be read as a database"):
+        with _naming(db_path):
             with get_connection(temp) as conn:
                 if existing and not dump_only:
                     conn.execute("ATTACH DATABASE ? AS old", (str(db_path),))
@@ -304,6 +308,11 @@ def load_dump(db_path: Path, *, dump_only: bool = False) -> str:
                 _record_hash(conn, digest)
                 conn.commit()
             _copy_database(temp, db_path)
+    except LoadError:
+        # A copy that failed must not leave an empty database where none was.
+        if not existing:
+            db_path.unlink(missing_ok=True)
+        raise
     finally:
         temp.unlink(missing_ok=True)
     return _outcome(

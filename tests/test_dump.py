@@ -475,3 +475,36 @@ def test_load_command_reports_a_bad_dump_without_a_traceback(
 
     assert stopped.value.code == 1
     assert str(dump_path(target)) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("dump", [b"", b"-- nothing here\n"])
+def test_load_of_a_dump_with_no_catalog_is_refused(db_path, tmp_path, dump):
+    """An empty file would otherwise rebuild the database with no repos in it."""
+    dump_path(db_path).write_bytes(dump)
+
+    with pytest.raises(LoadError, match="no catalog") as error:
+        load_dump(db_path)
+
+    assert str(dump_path(db_path)) in str(error.value)
+    assert _count(db_path, "repositories") == 2
+
+
+def test_failed_load_leaves_no_database_where_there_was_none(
+    db_path, tmp_path, monkeypatch
+):
+    import sqlite3
+
+    import repohub.dump as module
+
+    def fail(source, target):
+        with get_connection(target):
+            raise sqlite3.OperationalError("disk I/O error")
+
+    target = _fresh_target(tmp_path, write_dump(db_path).read_bytes())
+    monkeypatch.setattr(module, "_copy_database", fail)
+
+    with pytest.raises(LoadError, match="disk I/O error"):
+        load_dump(target)
+
+    assert not target.exists()
+    assert [p.name for p in target.parent.iterdir()] == ["repos.sql"]

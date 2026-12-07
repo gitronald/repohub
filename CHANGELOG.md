@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   failures in its summary, so a scheduled refresh goes on to write its dump.
 - `local scan` and `refresh` exit 1 when the repos directory does not exist,
   as `local status` does, in place of reporting 0 repos scanned.
-- `load` refuses a `repos.sql` that is cut short, is not SQL, or is not UTF-8,
+- `load` refuses a `repos.sql` that is empty, cut short, not SQL, or not UTF-8,
   and a `repos.db` it cannot read, with an error that names the file. A dump
   cut short before its last line used to build an empty database.
 - `load` copies the rebuilt database into `repos.db` in one transaction
