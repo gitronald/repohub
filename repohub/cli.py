@@ -168,7 +168,8 @@ def update(
     """Fetch repository data and update the database.
 
     Repos pushed since their last full fetch (and new repos) are fetched in
-    full; the rest get only the fields the listing provides.
+    full; the rest get only the fields the listing provides. Exits 1 when a
+    repo could not be fetched.
     """
     config = get_config()
     if user:
@@ -178,9 +179,12 @@ def update(
 
     if repo:
         full_name = resolve_full_name(config, repo)
-        fetch_single_repo(
+        metadata = fetch_single_repo(
             config, full_name, verbose, skip_stats, skip_readmes, skip_languages
         )
+        if metadata["errors"]:
+            print(f"{full_name}: {' '.join(metadata['errors'])}", file=sys.stderr)
+            raise typer.Exit(1)
         print("Update complete.")
         return
 
@@ -195,6 +199,9 @@ def update(
         skip_languages=skip_languages,
     )
     print(f"\n{format_fetch_summary(counts)}")
+    if counts["failed"]:
+        print("Failed repos are fetched again on the next run.", file=sys.stderr)
+        raise typer.Exit(1)
     print("Update complete.")
 
 
@@ -205,13 +212,24 @@ fetch_app = typer.Typer(
 app.add_typer(fetch_app, name="fetch")
 
 
+def _exit_if_failed(counts: dict[str, int]) -> None:
+    """Exit 1, saying how many, when a fetch of one kind failed for some repos."""
+    if counts["failed"]:
+        print(f"{counts['failed']} of {counts['total']} repos failed.", file=sys.stderr)
+        raise typer.Exit(1)
+
+
+def _report_fetch(counts: dict[str, int]) -> None:
+    _exit_if_failed(counts)
+    print("Done.")
+
+
 @fetch_app.command("stats")
 def fetch_stats(quiet: bool = QUIET_OPTION):
     """Fetch commit statistics for all repositories."""
     config = _require_db()
 
-    fetch_commit_stats(config, verbose=not quiet)
-    print("Done.")
+    _report_fetch(fetch_commit_stats(config, verbose=not quiet))
 
 
 @fetch_app.command("readme")
@@ -219,8 +237,7 @@ def fetch_readme(quiet: bool = QUIET_OPTION):
     """Fetch README content for all repositories."""
     config = _require_db()
 
-    fetch_readmes(config, verbose=not quiet)
-    print("Done.")
+    _report_fetch(fetch_readmes(config, verbose=not quiet))
 
 
 @fetch_app.command("languages")
@@ -228,8 +245,9 @@ def fetch_languages_command(quiet: bool = QUIET_OPTION):
     """Fetch the language breakdown (bytes per language) for all repositories."""
     config = _require_db()
 
-    filled = fetch_languages(config, verbose=not quiet)
-    print(f"Stored languages for {filled} repos.")
+    counts = fetch_languages(config, verbose=not quiet)
+    print(f"Stored languages for {counts['total'] - counts['failed']} repos.")
+    _exit_if_failed(counts)
 
 
 @app.command()

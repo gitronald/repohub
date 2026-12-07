@@ -561,7 +561,7 @@ def test_fetch_commit_stats_updates_every_repo(config, fake):
     fetch_repos(config, verbose=False, skip_stats=True)
     assert all(r["unique_committers"] == 0 for r in _rows(config).values())
 
-    assert fetch_commit_stats(config, verbose=False) == 2
+    assert fetch_commit_stats(config, verbose=False) == {"total": 2, "failed": 0}
 
     assert all(r["unique_committers"] == 2 for r in _rows(config).values())
 
@@ -570,7 +570,7 @@ def test_fetch_commit_stats_error_skips_only_that_repo(config, fake, capsys):
     fetch_repos(config, verbose=False, skip_stats=True)
     fake.fail_stats.add("someorg/theirs")
 
-    assert fetch_commit_stats(config, verbose=True) == 2
+    assert fetch_commit_stats(config, verbose=True) == {"total": 2, "failed": 1}
 
     rows = _rows(config)
     assert rows["mine"]["unique_committers"] == 2
@@ -603,7 +603,7 @@ def test_fetch_readmes_stores_every_readme(config, fake):
     fetch_repos(config, verbose=False, skip_readmes=True)
     assert _readmes(config) == {}
 
-    assert fetch_readmes(config, verbose=False) == 2
+    assert fetch_readmes(config, verbose=False) == {"total": 2, "failed": 0}
 
     assert _readmes(config) == {
         "https://github.com/testuser/mine": "# mine",
@@ -615,7 +615,7 @@ def test_fetch_readmes_error_skips_only_that_repo(config, fake, capsys):
     fetch_repos(config, verbose=False, skip_readmes=True)
     fake.fail_readme.add("testuser/mine")
 
-    assert fetch_readmes(config, verbose=True) == 2
+    assert fetch_readmes(config, verbose=True) == {"total": 2, "failed": 1}
 
     assert _readmes(config) == {"https://github.com/someorg/theirs": "# theirs"}
     assert "error: 502" in capsys.readouterr().out
@@ -704,7 +704,7 @@ def test_fetch_languages_fills_every_repo(config, fake):
     assert fetch_repos(config, verbose=False)["unchanged"] == 2
     assert all(r["languages"] is None for r in _rows(config).values())
 
-    assert fetch_languages(config, verbose=False) == 2
+    assert fetch_languages(config, verbose=False) == {"total": 2, "failed": 0}
 
     rows = _rows(config)
     assert all(r["languages"] == LANGUAGES_JSON for r in rows.values())
@@ -715,7 +715,7 @@ def test_fetch_languages_error_skips_only_that_repo(config, fake, capsys):
     fetch_repos(config, verbose=False, skip_languages=True)
     fake.fail_languages.add("someorg/theirs")
 
-    assert fetch_languages(config, verbose=True) == 1
+    assert fetch_languages(config, verbose=True) == {"total": 2, "failed": 1}
 
     rows = _rows(config)
     assert rows["mine"]["languages"] == LANGUAGES_JSON
@@ -728,7 +728,7 @@ def test_fetch_languages_looks_up_each_repo_lazily(config, fake):
     fetch_repos(config, verbose=False, skip_languages=True)
     fake.lookups.clear()
 
-    assert fetch_languages(config, verbose=False) == 2
+    assert fetch_languages(config, verbose=False) == {"total": 2, "failed": 0}
 
     assert sorted(fake.lookups) == [("someorg/theirs", True), ("testuser/mine", True)]
 
@@ -917,3 +917,78 @@ def test_refresh_twice_does_not_rebuild_from_its_own_dump(
     refresh(config, tmp_path / "repos", verbose=False)
 
     assert "already matches the dump" in capsys.readouterr().out
+
+
+@pytest.fixture
+def cli(config, fake, monkeypatch):
+    """Run a command against the fake client and the test's data directory."""
+    from typer.testing import CliRunner
+
+    from repohub.cli import app
+    from repohub.config import set_data_dir
+
+    monkeypatch.setenv("REPOHUB_DATA_DIR", str(config.data_dir))
+    monkeypatch.setenv("GITHUB_USER", "testuser")
+    set_data_dir(None)
+    return lambda *args: CliRunner().invoke(app, list(args))
+
+
+def test_update_command_exits_1_when_a_repo_failed(cli, fake):
+    fake.fail_stats.add("testuser/mine")
+
+    result = cli("update", "--quiet")
+
+    assert result.exit_code == 1
+    assert "1 failed" in result.output
+    assert "Update complete." not in result.output
+
+
+def test_update_command_exits_0_when_every_repo_was_fetched(cli):
+    result = cli("update", "--quiet")
+
+    assert result.exit_code == 0, result.output
+    assert "Update complete." in result.output
+
+
+def test_update_repo_command_exits_1_when_a_detail_failed(cli, fake):
+    fake.fail_readme.add("testuser/mine")
+
+    result = cli("update", "--repo", "mine")
+
+    assert result.exit_code == 1
+    assert "readme error" in result.output
+    assert "Update complete." not in result.output
+
+
+@pytest.mark.parametrize(
+    ("kind", "failing"),
+    [
+        ("stats", "fail_stats"),
+        ("readme", "fail_readme"),
+        ("languages", "fail_languages"),
+    ],
+)
+def test_fetch_command_exits_1_when_a_repo_failed(cli, fake, kind, failing):
+    assert cli("update", "--quiet").exit_code == 0
+    getattr(fake, failing).add("testuser/mine")
+
+    result = cli("fetch", kind, "--quiet")
+
+    assert result.exit_code == 1
+    assert "1 of 2 repos failed" in result.output
+    assert "Done." not in result.output
+
+
+def test_refresh_command_exits_0_when_a_repo_failed(cli, fake, tmp_path, monkeypatch):
+    """A scheduled refresh goes on to its dump: the repo is retried next run."""
+    monkeypatch.setattr(
+        "repohub.scan.scan_local",
+        lambda db_path, repos_dir, verbose=False: {"scanned": 0, "skipped": 0},
+    )
+    fake.fail_stats.add("testuser/mine")
+
+    result = cli("refresh", "--quiet", "--repos-dir", str(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    assert "1 failed" in result.output
+    assert "Wrote" in result.output

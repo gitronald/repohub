@@ -109,7 +109,10 @@ repohub init
 Bring the whole catalog up to date in one command, for scheduled or scripted
 runs. It runs `load` to take in an existing `repos.sql`, `update` to fetch each
 repo's data from GitHub, `local scan` to read commits and branches from the
-local clones, and `dump` to rewrite `repos.sql`, in that order.
+local clones, and `dump` to rewrite `repos.sql`, in that order. A repo that
+could not be fetched is counted in the summary and fetched again on the next
+run; it does not stop the run or change its exit status, so a scheduled refresh
+still writes its dump.
 
 ```
 repohub refresh
@@ -134,7 +137,8 @@ repohub update --repo my-repo   # one repo, by name or owner/name, fetched in fu
 ```
 
 A repo fetched with a `--skip` option stays due, so the next `update` without
-one fetches it in full.
+one fetches it in full. So does a repo that could not be fetched, and `update`
+then exits 1.
 
 ### fetch
 
@@ -147,6 +151,8 @@ repohub fetch stats        # first commit and contributor count
 repohub fetch readme       # README text
 repohub fetch languages    # bytes per language
 ```
+
+Each repo is saved as it finishes, and a run in which a repo failed exits 1.
 
 ### local
 

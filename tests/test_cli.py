@@ -270,6 +270,7 @@ def test_update_repo_passes_each_skip_flag_to_the_fetch(cli_env, monkeypatch):
 
     def fake_fetch_single_repo(config, full_name, verbose, *skips):
         seen.append((full_name, *skips))
+        return {"errors": []}
 
     monkeypatch.setattr("repohub.cli.fetch_single_repo", fake_fetch_single_repo)
 

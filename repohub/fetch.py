@@ -263,6 +263,8 @@ def fetch_single_repo(
     commit stats, README, or languages call fails, or is skipped, keeps its old
     ``fetched_at`` (or one older than any push, when new), so the next run
     fetches it in full.
+
+    Returns the repo's metadata, with the calls that failed under ``errors``.
     """
     client = GitHubClient()
     init_db(config.db_path)
@@ -305,30 +307,28 @@ def fetch_single_repo(
         status = " ".join([*errors, "(will retry)"]) if errors else "ok"
         print(status, flush=True)
 
+    metadata["errors"] = errors
     return metadata
 
 
-def fetch_commit_stats(config: Config, verbose: bool = True) -> int:
-    """Fetch commit statistics for all repositories."""
-    tried, _ = _fetch_each_repo(config, verbose, _store_commit_stats)
-    return tried
+def fetch_commit_stats(config: Config, verbose: bool = True) -> dict[str, int]:
+    """Fetch commit statistics for all repositories. Returns ``_fetch_each_repo``'s."""
+    return _fetch_each_repo(config, verbose, _store_commit_stats)
 
 
-def fetch_readmes(config: Config, verbose: bool = True) -> int:
-    """Fetch README content for all repositories."""
-    tried, _ = _fetch_each_repo(config, verbose, _store_readme)
-    return tried
+def fetch_readmes(config: Config, verbose: bool = True) -> dict[str, int]:
+    """Fetch README content for all repositories. Returns ``_fetch_each_repo``'s."""
+    return _fetch_each_repo(config, verbose, _store_readme)
 
 
-def fetch_languages(config: Config, verbose: bool = True) -> int:
+def fetch_languages(config: Config, verbose: bool = True) -> dict[str, int]:
     """Fetch the language breakdown of every stored repository.
 
-    Returns how many repos were filled, which leaves out those that failed.
+    Returns ``_fetch_each_repo``'s counts.
     """
     # Lazy: the languages call is the only request per repo, and it raises on a
     # repo that is gone, which the loop reports as an error.
-    _, filled = _fetch_each_repo(config, verbose, _store_languages, lazy=True)
-    return filled
+    return _fetch_each_repo(config, verbose, _store_languages, lazy=True)
 
 
 def _fetch_each_repo(
@@ -337,16 +337,18 @@ def _fetch_each_repo(
     action: Callable[[GitHubClient, sqlite3.Connection, Repository, str], str],
     *,
     lazy: bool = False,
-) -> tuple[int, int]:
-    """Run ``action`` on every stored repository and return counts tried and filled.
+) -> dict[str, int]:
+    """Run ``action`` on every stored repository.
 
-    ``action`` returns the progress status; an exception it raises is reported
-    for that repo and the loop continues. Each repo is committed as it finishes,
-    so an interrupted run keeps the repos already done. ``lazy`` hands ``action``
+    Returns counts: ``total``, the repos tried, and ``failed``, those among them
+    whose ``action`` raised. ``action`` returns the progress status; an exception
+    it raises is reported for that repo and the loop continues. Each repo is
+    committed as it finishes, so an interrupted run keeps the repos already
+    done. ``lazy`` hands ``action``
     a repo looked up without a request (see ``GitHubClient.get_repo``).
     """
     client = GitHubClient()
-    filled = 0
+    failed = 0
 
     with get_connection(config.db_path) as conn:
         repos = get_all_repositories(conn)
@@ -359,12 +361,12 @@ def _fetch_each_repo(
                     repo = client.get_repo(full_name, lazy=lazy)
                     status = action(client, conn, repo, row["url"])
                     conn.commit()
-                    filled += 1
                     progress.finish(status)
                 except Exception as e:
+                    failed += 1
                     progress.finish(f"error: {e}", notable=True)
 
-    return len(repos), filled
+    return {"total": len(repos), "failed": failed}
 
 
 def refresh(
