@@ -76,12 +76,26 @@ REPOS_DIR_OPTION = typer.Option(
 )
 
 
-def _require_db(config: Config) -> None:
+def _require_db() -> Config:
     """Exit with a hint when the database has not been created yet."""
+    config = get_config()
     if not config.db_path.exists():
         print(f"Database not found at {config.db_path}")
         print("Run 'repohub update' first, or 'repohub load' beside a repos.sql.")
         raise typer.Exit(1)
+    return config
+
+
+def _resolve_repos_dir(config: Config, repos_dir: Path | None) -> Path:
+    """The directory of local clones, exiting when it is not a directory.
+
+    A mistyped path would otherwise read as a directory holding no clones.
+    """
+    repos_dir = repos_dir or config.repos_dir
+    if not repos_dir.is_dir():
+        print(f"Not a directory: {repos_dir}", file=sys.stderr)
+        raise typer.Exit(1)
+    return repos_dir
 
 
 def _describe_account(config: Config) -> str:
@@ -154,7 +168,8 @@ def update(
     """Fetch repository data and update the database.
 
     Repos pushed since their last full fetch (and new repos) are fetched in
-    full; the rest get only the fields the listing provides.
+    full; the rest get only the fields the listing provides. Exits 1 when a
+    repo could not be fetched.
     """
     config = get_config()
     if user:
@@ -164,9 +179,12 @@ def update(
 
     if repo:
         full_name = resolve_full_name(config, repo)
-        fetch_single_repo(
+        metadata = fetch_single_repo(
             config, full_name, verbose, skip_stats, skip_readmes, skip_languages
         )
+        if metadata["errors"]:
+            print(f"{full_name}: {' '.join(metadata['errors'])}", file=sys.stderr)
+            raise typer.Exit(1)
         print("Update complete.")
         return
 
@@ -181,6 +199,9 @@ def update(
         skip_languages=skip_languages,
     )
     print(f"\n{format_fetch_summary(counts)}")
+    if counts["failed"]:
+        print("Failed repos are fetched again on the next run.", file=sys.stderr)
+        raise typer.Exit(1)
     print("Update complete.")
 
 
@@ -191,34 +212,42 @@ fetch_app = typer.Typer(
 app.add_typer(fetch_app, name="fetch")
 
 
+def _exit_if_failed(counts: dict[str, int]) -> None:
+    """Exit 1, saying how many, when a fetch of one kind failed for some repos."""
+    if counts["failed"]:
+        print(f"{counts['failed']} of {counts['total']} repos failed.", file=sys.stderr)
+        raise typer.Exit(1)
+
+
+def _report_fetch(counts: dict[str, int]) -> None:
+    _exit_if_failed(counts)
+    print("Done.")
+
+
 @fetch_app.command("stats")
 def fetch_stats(quiet: bool = QUIET_OPTION):
     """Fetch commit statistics for all repositories."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
 
-    fetch_commit_stats(config, verbose=not quiet)
-    print("Done.")
+    _report_fetch(fetch_commit_stats(config, verbose=not quiet))
 
 
 @fetch_app.command("readme")
 def fetch_readme(quiet: bool = QUIET_OPTION):
     """Fetch README content for all repositories."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
 
-    fetch_readmes(config, verbose=not quiet)
-    print("Done.")
+    _report_fetch(fetch_readmes(config, verbose=not quiet))
 
 
 @fetch_app.command("languages")
 def fetch_languages_command(quiet: bool = QUIET_OPTION):
     """Fetch the language breakdown (bytes per language) for all repositories."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
 
-    filled = fetch_languages(config, verbose=not quiet)
-    print(f"Stored languages for {filled} repos.")
+    counts = fetch_languages(config, verbose=not quiet)
+    print(f"Stored languages for {counts['total'] - counts['failed']} repos.")
+    _exit_if_failed(counts)
 
 
 @app.command()
@@ -234,8 +263,7 @@ def export(
     ),
 ):
     """Export repository data to CSV (owned repos only unless --all)."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
     path = export_csv(config, output, include_affiliated=include_all)
     print(f"Exported to {path}")
 
@@ -262,7 +290,7 @@ def refresh(
     config = get_config()
     do_refresh(
         config,
-        repos_dir or config.repos_dir,
+        _resolve_repos_dir(config, repos_dir),
         verbose=not quiet,
         owner_only=owner_only,
         force=force,
@@ -280,8 +308,7 @@ def init():
 @app.command()
 def stats():
     """Count repos and READMEs, and list top languages and missing commit stats."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
 
     with get_connection(config.db_path) as conn:
         totals = get_summary_stats(conn)
@@ -310,8 +337,7 @@ def dump(quiet: bool = SILENT_OPTION):
     """Write repos.sql, a text dump of repos.db with commits of owned repos only."""
     from .dump import dump_path, write_dump
 
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
     write_dump(config.db_path)
     if not quiet:
         print(f"Wrote {dump_path(config.db_path)}")
@@ -355,9 +381,8 @@ def local_scan(
     """Scan the local clones for commit and branch data."""
     from .scan import scan_local as do_scan
 
-    config = get_config()
-    _require_db(config)
-    repos_dir = repos_dir or config.repos_dir
+    config = _require_db()
+    repos_dir = _resolve_repos_dir(config, repos_dir)
 
     verbose = not quiet
     if verbose:
@@ -382,10 +407,7 @@ def local_status_command(
     """
     from .scan import local_status
 
-    repos_dir = repos_dir or get_config().repos_dir
-    if not repos_dir.is_dir():
-        print(f"Not a directory: {repos_dir}", file=sys.stderr)
-        raise typer.Exit(1)
+    repos_dir = _resolve_repos_dir(get_config(), repos_dir)
 
     entries = local_status(repos_dir, include_clean=show_all)
     for entry in entries:
@@ -467,8 +489,7 @@ def topics_set(
 @topics_app.command("export")
 def topics_export(file: Path | None = TOPICS_FILE_ARGUMENT):
     """Export the topics of the account's own repos to CSV for bulk editing."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
     print(f"Exported to {export_topics(config, file)}")
 
 
@@ -524,9 +545,11 @@ def config_set(
 
 
 def main():
+    from .dump import LoadError
+
     try:
         app()
-    except NoAccountError as error:
+    except (NoAccountError, LoadError) as error:
         print(error, file=sys.stderr)
         raise SystemExit(1) from None
 

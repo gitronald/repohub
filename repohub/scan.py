@@ -1,5 +1,6 @@
 """Scan local git repositories for commit and branch data, and unlanded work."""
 
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -10,14 +11,21 @@ from .db import (
     get_connection,
     is_owned,
     upsert_branch,
-    upsert_commit,
+    upsert_commits,
 )
 from .progress import Progress
 
 
 def _git(repo_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run git in a repo. Output that is not UTF-8 is read with replacements.
+
+    A commit holds whatever bytes its author's tools wrote, in any encoding.
+    """
     return subprocess.run(
-        ["git", "-C", str(repo_path), *args], capture_output=True, text=True
+        ["git", "-C", str(repo_path), *args],
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -32,30 +40,54 @@ def find_local_repos(repos_dir: Path) -> list[Path]:
     return repos
 
 
+_GITHUB_REMOTE = re.compile(
+    r"""
+    (?:
+        (?:https?|ssh|git)://(?:[^@/]+@)?github\.com(?::\d+)?/  # a URL, user or not
+        | (?:[^@/]+@)?github\.com:                              # git@github.com:
+    )
+    (?P<owner>[^/]+)/(?P<name>[^/]+?)
+    (?:\.git)?/*
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
 def get_remote_url(repo_path: Path) -> str | None:
-    """Get the origin remote URL for a local repo."""
+    """The origin remote of a local repo, as the catalog writes a repo's URL.
+
+    The usual forms of a GitHub remote (HTTPS with or without a user, SSH as a URL
+    or as ``git@github.com:``, a trailing ``.git`` or ``/``) comes back as
+    ``https://github.com/<owner>/<name>``, with the owner and name in the case
+    the remote has them. A remote on another host loses only its ``.git``.
+    """
     result = _git(repo_path, "remote", "get-url", "origin")
     if result.returncode != 0:
         return None
     url = result.stdout.strip()
-    # Normalize SSH URLs to HTTPS
-    if url.startswith("git@github.com:"):
-        url = url.replace("git@github.com:", "https://github.com/")
-    if url.endswith(".git"):
-        url = url[:-4]
-    return url
+    if match := _GITHUB_REMOTE.fullmatch(url):
+        return f"https://github.com/{match['owner']}/{match['name']}"
+    return url.removesuffix(".git")
 
 
 def get_git_log(repo_path: Path) -> list[dict[str, Any]]:
     """Extract commit data from git log as structured records.
 
-    Every ref is read except the stash, whose entries are commits in git's
-    store but not in the repo's history. ``committed_at`` is the committer
-    date, the one GitHub reports for a repo's first and last commit.
+    Every ref is read except the stash and ``git notes``, whose entries are
+    commits in git's store but not in the repo's history. ``committed_at`` is
+    the committer date, the one GitHub reports for a repo's first and last
+    commit.
     """
     # Use null-byte delimiters to avoid issues with newlines in messages
     fmt = "%H%x00%an%x00%ae%x00%cI%x00%s"
-    result = _git(repo_path, "log", "--exclude=refs/stash", "--all", f"--format={fmt}")
+    result = _git(
+        repo_path,
+        "log",
+        "--exclude=refs/stash",
+        "--exclude=refs/notes/*",
+        "--all",
+        f"--format={fmt}",
+    )
     if result.returncode != 0:
         return []
 
@@ -78,8 +110,16 @@ def get_git_log(repo_path: Path) -> list[dict[str, Any]]:
     return commits
 
 
-def get_branches(repo_path: Path) -> list[dict[str, Any]]:
-    """Extract branch data from a local repo."""
+def get_branches(
+    repo_path: Path, *, sha_to_branch: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """Extract branch data from a local repo.
+
+    If requested, map each commit SHA to a local branch that holds it.
+    The default branch is assigned last, so every commit it holds is labelled
+    with it, and only commits it lacks keep another branch's name. A commit on
+    several of those takes the last by name.
+    """
     # Get default branch
     result = _git(repo_path, "symbolic-ref", "refs/remotes/origin/HEAD")
     default_branch = None
@@ -87,64 +127,55 @@ def get_branches(repo_path: Path) -> list[dict[str, Any]]:
         # refs/remotes/origin/release/2.0 -> release/2.0
         default_branch = result.stdout.strip().removeprefix("refs/remotes/origin/")
 
-    # Get all local branches with their latest commit
-    result = _git(repo_path, "branch", "--format=%(refname:short) %(objectname)")
+    # Every local branch with its latest commit. The full ref is read: git
+    # writes the short name of a branch that shares it with a tag as
+    # ``heads/<name>``. A detached HEAD is not a ref under refs/heads.
+    result = _git(
+        repo_path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"
+    )
     if result.returncode != 0:
         return []
 
-    branches = []
+    branches: list[dict[str, Any]] = []
     for line in result.stdout.strip().split("\n"):
-        # Skip empty lines and pseudo-branches like "(HEAD detached at abc123)"
-        if not line or line.startswith("("):
+        if not line:
             continue
         parts = line.split(" ", 1)
-        name = parts[0]
+        name = parts[0].removeprefix("refs/heads/")
         last_sha = parts[1] if len(parts) > 1 else None
-
-        # Count commits on this branch
-        count_result = _git(repo_path, "rev-list", "--count", name)
-        commit_count = (
-            int(count_result.stdout.strip()) if count_result.returncode == 0 else 0
-        )
 
         branches.append(
             {
                 "name": name,
                 "is_default": 1 if name == default_branch else 0,
                 "last_commit_sha": last_sha,
-                "commit_count": commit_count,
             }
         )
+    for branch in sorted(branches, key=lambda branch: branch["is_default"]):
+        name = branch["name"]
+        # Count commits on this branch
+        if sha_to_branch is None:
+            count = _git(repo_path, "rev-list", "--count", _branch_ref(name), "--")
+            branch["commit_count"] = int(count.stdout) if count.returncode == 0 else 0
+        else:
+            shas = get_branch_commits(repo_path, name)
+            branch["commit_count"] = len(shas)
+            for sha in shas:
+                sha_to_branch[sha] = name
     return branches
+
+
+def _branch_ref(name: str) -> str:
+    """A local branch's full ref, which git cannot take for a tag or a path."""
+    return f"refs/heads/{name}"
 
 
 def get_branch_commits(repo_path: Path, branch_name: str) -> set[str]:
     """Get all commit SHAs reachable from a branch."""
-    result = _git(repo_path, "rev-list", branch_name)
+    result = _git(repo_path, "rev-list", _branch_ref(branch_name), "--")
     if result.returncode != 0:
         return set()
-    return set(result.stdout.strip().split("\n"))
-
-
-def build_sha_branch_map(
-    repo_path: Path, branches: list[dict[str, Any]]
-) -> dict[str, str]:
-    """Map each commit SHA to a local branch that holds it.
-
-    The default branch is assigned last, so every commit it holds is labelled
-    with it, and only commits it lacks keep another branch's name. A commit on
-    several of those takes the last by name.
-    """
-    sha_to_branch: dict[str, str] = {}
-    default_branches = [b for b in branches if b["is_default"]]
-    other_branches = [b for b in branches if not b["is_default"]]
-
-    for branch in other_branches + default_branches:
-        shas = get_branch_commits(repo_path, branch["name"])
-        for sha in shas:
-            sha_to_branch[sha] = branch["name"]
-
-    return sha_to_branch
+    return set(result.stdout.splitlines())
 
 
 def get_local_status(repo_path: Path) -> dict[str, Any]:
@@ -235,15 +266,18 @@ def scan_repo(
     from the clone leaves the database too. ``with_commits=False`` records the
     branches only, reading no commit history.
     """
-    branches = get_branches(repo_path)
+    sha_to_branch: dict[str, str] = {}
+    branches = get_branches(
+        repo_path, sha_to_branch=sha_to_branch if with_commits else None
+    )
     commits = get_git_log(repo_path) if with_commits else []
-    sha_to_branch = build_sha_branch_map(repo_path, branches) if with_commits else {}
 
     with get_connection(db_path) as conn:
         for commit in commits:
             commit["repo_url"] = repo_url
             commit["branch"] = sha_to_branch.get(commit["sha"])
-            upsert_commit(conn, commit)
+        if commits:
+            upsert_commits(conn, commits)
 
         delete_branches(conn, repo_url)
         for branch in branches:
@@ -258,35 +292,37 @@ def scan_repo(
 def scan_local(db_path: Path, repos_dir: Path, verbose: bool = False) -> dict[str, int]:
     """Scan all local repos and populate commit/branch data.
 
-    Matches local repos to database entries by remote URL. Commit history is
-    kept for owned repos only: other repos get their branches, and any commits
-    held for them are deleted, whether or not they are cloned here.
+    Matches local repos to database entries by remote URL, without regard to
+    case, as GitHub reads an owner and a name. Commit history is kept for owned
+    repos only: other repos get their branches, and any commits held for them
+    are deleted, whether or not they are cloned here.
     """
     with get_connection(db_path) as conn:
-        rows = conn.execute("SELECT url, affiliation FROM repositories").fetchall()
+        catalog = {
+            url.casefold(): (url, affiliation)
+            for url, affiliation in conn.execute(
+                "SELECT url, affiliation FROM repositories"
+            )
+        }
         delete_unowned_commits(conn)
         conn.commit()
-    affiliation_by_url = {row["url"]: row["affiliation"] for row in rows}
 
     local_repos = find_local_repos(repos_dir)
     stats = {"scanned": 0, "skipped": 0, "total_commits": 0, "total_branches": 0}
 
-    matched: list[tuple[Path, str]] = []
+    matched: list[tuple[Path, str, str]] = []
     for repo_path in local_repos:
         remote_url = get_remote_url(repo_path)
-        if remote_url and remote_url in affiliation_by_url:
-            matched.append((repo_path, remote_url))
+        if remote_url and remote_url.casefold() in catalog:
+            matched.append((repo_path, *catalog[remote_url.casefold()]))
         else:
             stats["skipped"] += 1
 
     with Progress(len(matched), enabled=verbose) as progress:
-        for repo_path, remote_url in matched:
+        for repo_path, repo_url, affiliation in matched:
             progress.start(repo_path.name)
             result = scan_repo(
-                repo_path,
-                remote_url,
-                db_path,
-                with_commits=is_owned(affiliation_by_url[remote_url]),
+                repo_path, repo_url, db_path, with_commits=is_owned(affiliation)
             )
             progress.finish(
                 f"{result['commits']} commits, {result['branches']} branches"

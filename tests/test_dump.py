@@ -11,7 +11,7 @@ from repohub.db import (
     upsert_readme,
     upsert_repository,
 )
-from repohub.dump import dump_path, load_dump, write_dump
+from repohub.dump import LoadError, dump_path, load_dump, write_dump
 
 OWNED = "https://github.com/testuser/owned"
 OTHER = "https://github.com/someone/other"
@@ -393,3 +393,118 @@ def test_dump_leaves_out_rows_of_repos_the_catalog_no_longer_lists(db_path):
         conn.commit()
 
     assert "testuser/gone" not in write_dump(db_path).read_text()
+
+
+def test_rebuild_keeps_the_file_another_process_has_open(db_path, tmp_path):
+    """A process that opened the database before a load still writes to it after.
+
+    Renaming a new file over the old one would leave that process writing to
+    the file renamed away, where no later reader looks.
+    """
+    target = _copy_dump(db_path, tmp_path)
+    init_db(target)
+    with get_connection(target) as other:
+        other.execute("SELECT count(*) FROM repositories").fetchone()
+
+        assert load_dump(target) == "rebuilt from the dump"
+
+        other.execute(
+            "UPDATE repositories SET description = 'written after the load'"
+            " WHERE url = ?",
+            (OWNED,),
+        )
+        other.commit()
+
+    with get_connection(target) as conn:
+        row = conn.execute(
+            "SELECT description FROM repositories WHERE url = ?", (OWNED,)
+        ).fetchone()
+    assert row["description"] == "written after the load"
+
+
+def _fresh_target(tmp_path, dump: bytes):
+    """An empty data directory holding ``dump`` as its repos.sql."""
+    target = tmp_path / "dst" / "repos.db"
+    target.parent.mkdir()
+    dump_path(target).write_bytes(dump)
+    return target
+
+
+@pytest.mark.parametrize(
+    ("spoil", "reason"),
+    [
+        (lambda dump: dump[: dump.rindex(b"COMMIT;")], "no final COMMIT"),
+        (lambda dump: dump[: len(dump) // 2].rsplit(b"\n", 1)[0] + b"\nINS", "INS"),
+        (lambda dump: dump.replace(b"INSERT INTO", b"INSERT IN", 1), "syntax"),
+        (lambda dump: dump + b"\xe9", "UTF-8"),
+    ],
+)
+def test_load_of_a_bad_dump_names_the_file(db_path, tmp_path, spoil, reason):
+    target = _fresh_target(tmp_path, spoil(write_dump(db_path).read_bytes()))
+
+    with pytest.raises(LoadError, match=reason) as error:
+        load_dump(target)
+
+    assert str(dump_path(target)) in str(error.value)
+    assert not target.exists()
+
+
+def test_load_over_a_file_that_is_not_a_database_names_it(db_path, tmp_path):
+    target = _fresh_target(tmp_path, write_dump(db_path).read_bytes())
+    target.write_bytes(b"not a database at all, just text" * 10)
+
+    with pytest.raises(LoadError) as error:
+        load_dump(target)
+
+    assert str(target) in str(error.value)
+    assert target.read_bytes().startswith(b"not a database")
+
+
+def test_load_command_reports_a_bad_dump_without_a_traceback(
+    db_path, tmp_path, monkeypatch, capsys
+):
+    from repohub.cli import main
+
+    target = _fresh_target(tmp_path, b"BEGIN TRANSACTION;\nnot sql;\nCOMMIT;\n")
+    monkeypatch.setattr(
+        "sys.argv", ["repohub", "--data-dir", str(target.parent), "load"]
+    )
+
+    with pytest.raises(SystemExit) as stopped:
+        main()
+
+    assert stopped.value.code == 1
+    assert str(dump_path(target)) in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("dump", [b"", b"-- nothing here\n"])
+def test_load_of_a_dump_with_no_catalog_is_refused(db_path, tmp_path, dump):
+    """An empty file would otherwise rebuild the database with no repos in it."""
+    dump_path(db_path).write_bytes(dump)
+
+    with pytest.raises(LoadError, match="no catalog") as error:
+        load_dump(db_path)
+
+    assert str(dump_path(db_path)) in str(error.value)
+    assert _count(db_path, "repositories") == 2
+
+
+def test_failed_load_leaves_no_database_where_there_was_none(
+    db_path, tmp_path, monkeypatch
+):
+    import sqlite3
+
+    import repohub.dump as module
+
+    def fail(source, target):
+        with get_connection(target):
+            raise sqlite3.OperationalError("disk I/O error")
+
+    target = _fresh_target(tmp_path, write_dump(db_path).read_bytes())
+    monkeypatch.setattr(module, "_copy_database", fail)
+
+    with pytest.raises(LoadError, match="disk I/O error"):
+        load_dump(target)
+
+    assert not target.exists()
+    assert [p.name for p in target.parent.iterdir()] == ["repos.sql"]

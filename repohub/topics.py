@@ -10,7 +10,7 @@ from pathlib import Path
 import typer
 
 from .config import Config
-from .db import get_all_repositories, get_connection, is_owned
+from .db import get_all_repositories, get_connection
 from .guard import require_owned
 
 TOPICS_FILE = "topics.csv"
@@ -71,14 +71,13 @@ def export_topics(config: Config, output: Path | None = None) -> Path:
     """
     output = output or topics_path(config)
     with get_connection(config.db_path) as conn:
-        repos = get_all_repositories(conn)
+        repos = get_all_repositories(conn, owned_only=True)
 
     with open(output, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["name", "topics"])
         for row in repos:
-            if is_owned(row["affiliation"]):
-                writer.writerow([row["name"], row["topics"] or ""])
+            writer.writerow([row["name"], row["topics"] or ""])
     return output
 
 
@@ -86,9 +85,10 @@ def import_topics(config: Config, source: Path) -> Iterator[tuple[str, list[str]
     """Add each row's topics on GitHub, yielding the repo and topics as it goes.
 
     Topics are added, never removed, and rows with no topics are skipped.
-    Each repo is one gh call.
+    Each repo is one gh call. The file is read as UTF-8, with or without the
+    byte-order mark a spreadsheet's export puts first.
     """
-    with open(source) as f:
+    with open(source, encoding="utf-8-sig", newline="") as f:
         for row in csv.DictReader(f):
             topics = [t.strip() for t in row["topics"].split(";") if t.strip()]
             if not topics:

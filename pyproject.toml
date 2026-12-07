@@ -1,6 +1,6 @@
 [project]
 name = "repohub"
-version = "0.13.0"
+version = "0.13.1"
 description = "Tools for cataloging the GitHub repositories of an account"
 authors = [
     {name = "gitronald", email = "gitronald@users.noreply.github.com"}
@@ -16,8 +16,8 @@ classifiers = [
 ]
 dependencies = [
     "pygithub>=2.6.0",
-    "typer>=0.9.0",
-    "pyyaml>=6.0",
+    "typer>=0.16.0",
+    "pyyaml>=6.0.3",
     "python-dotenv>=1.2.4",
 ]
 

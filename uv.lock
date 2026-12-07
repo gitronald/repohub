@@ -718,7 +718,7 @@ wheels = [
 
 [[package]]
 name = "repohub"
-version = "0.13.0"
+version = "0.13.1"
 source = { editable = "." }
 dependencies = [
     { name = "pygithub" },
@@ -740,8 +740,8 @@ dev = [
 requires-dist = [
     { name = "pygithub", specifier = ">=2.6.0" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
-    { name = "pyyaml", specifier = ">=6.0" },
-    { name = "typer", specifier = ">=0.9.0" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
+    { name = "typer", specifier = ">=0.16.0" },
 ]
 
 [package.metadata.requires-dev]

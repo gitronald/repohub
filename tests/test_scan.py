@@ -611,3 +611,153 @@ def test_scan_drops_a_branch_deleted_from_the_clone(git_repo, db_path, sample_re
         names = [row[0] for row in conn.execute("SELECT name FROM branches")]
     assert "gone" not in names
     assert len(names) == 1
+
+
+def _raw_commit(repo_dir, message: bytes) -> str:
+    """Write a commit object byte for byte and move the current branch to it.
+
+    `git commit` re-encodes what it is given, so bytes that are not UTF-8 only
+    reach a commit this way.
+    """
+    tree = _run(repo_dir, "rev-parse", "HEAD^{tree}").encode()
+    parent = _run(repo_dir, "rev-parse", "HEAD").encode()
+    ident = b"Test User <test@example.com> 1700000000 +0000"
+    body = b"tree %s\nparent %s\nauthor %s\ncommitter %s\n\n%s\n" % (
+        tree,
+        parent,
+        ident,
+        ident,
+        message,
+    )
+    result = subprocess.run(
+        ["git", "-C", str(repo_dir), "hash-object", "-t", "commit", "-w", "--stdin"],
+        input=body,
+        capture_output=True,
+        check=True,
+    )
+    sha = result.stdout.decode().strip()
+    _run(repo_dir, "update-ref", "HEAD", sha)
+    return sha
+
+
+def test_git_log_reads_a_commit_that_is_not_utf8(git_repo):
+    """Bytes that are not UTF-8 are replaced, not a reason to stop the scan."""
+    sha = _raw_commit(git_repo, b"caf\xe9 au lait")
+
+    newest = get_git_log(git_repo)[0]
+
+    assert newest["sha"] == sha
+    assert newest["message"] == "caf� au lait"
+
+
+@pytest.mark.parametrize("with_commits", [True, False])
+def test_branch_named_like_a_file_is_counted(git_repo, with_commits):
+    """A branch sharing its name with a path is still read as a branch."""
+    _run(git_repo, "branch", "main.py")
+    sha_to_branch: dict[str, str] | None = {} if with_commits else None
+
+    branches = get_branches(git_repo, sha_to_branch=sha_to_branch)
+
+    counts = {branch["name"]: branch["commit_count"] for branch in branches}
+    assert counts["main.py"] == 2
+    if sha_to_branch is not None:
+        assert len(sha_to_branch) == 2
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://github.com/testuser/testrepo",
+        "https://github.com/testuser/testrepo.git",
+        "https://github.com/testuser/testrepo/",
+        "https://github.com/testuser/testrepo.git/",
+        "http://github.com/testuser/testrepo.git",
+        "https://someone@github.com/testuser/testrepo.git",
+        "https://someone:secret@github.com/testuser/testrepo.git",
+        "git@github.com:testuser/testrepo.git",
+        "git@github.com:testuser/testrepo",
+        "ssh://git@github.com/testuser/testrepo.git",
+        "ssh://git@github.com:22/testuser/testrepo.git",
+        "git://github.com/testuser/testrepo.git",
+        "https://GitHub.com/testuser/testrepo.git",
+    ],
+)
+def test_get_remote_url_reads_every_github_form(git_repo, remote):
+    _run(git_repo, "remote", "set-url", "origin", remote)
+
+    assert get_remote_url(git_repo) == "https://github.com/testuser/testrepo"
+
+
+def test_get_remote_url_leaves_other_hosts_alone(git_repo):
+    _run(git_repo, "remote", "set-url", "origin", "https://example.com/a/b.git")
+
+    assert get_remote_url(git_repo) == "https://example.com/a/b"
+
+
+def test_scan_local_matches_a_clone_whatever_the_case_of_its_remote(
+    git_repo, db_path, sample_repo
+):
+    """GitHub reads owner and name without regard to case, and so does the match."""
+    _run(git_repo, "remote", "set-url", "origin", "git@github.com:TestUser/TestRepo")
+    with get_connection(db_path) as conn:
+        upsert_repository(conn, sample_repo)
+        conn.commit()
+
+    stats = scan_local(db_path, git_repo.parent)
+
+    assert stats["scanned"] == 1
+    with get_connection(db_path) as conn:
+        urls = {row[0] for row in conn.execute("SELECT repo_url FROM commits")}
+    assert urls == {sample_repo["url"]}
+
+
+def test_scan_command_refuses_a_missing_directory(tmp_path, db_path, monkeypatch):
+    """A mistyped --repos-dir is an error, not a scan of no repos."""
+    monkeypatch.setenv("REPOHUB_DATA_DIR", str(tmp_path))
+    db_path.rename(tmp_path / "repos.db")
+
+    result = CliRunner().invoke(
+        app, ["local", "scan", "--repos-dir", str(tmp_path / "nowhere")]
+    )
+
+    assert result.exit_code == 1
+    assert "Not a directory" in result.output
+    assert "Scanned" not in result.output
+
+
+def test_refresh_command_refuses_a_missing_directory(tmp_path, monkeypatch):
+    """Checked before anything is fetched, so the run does no work to throw away."""
+    monkeypatch.setenv("REPOHUB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GITHUB_USER", "testuser")
+
+    result = CliRunner().invoke(
+        app, ["refresh", "--repos-dir", str(tmp_path / "nowhere")]
+    )
+
+    assert result.exit_code == 1
+    assert "Not a directory" in result.output
+    assert not (tmp_path / "repos.db").exists()
+
+
+def test_git_log_leaves_out_git_notes(git_repo):
+    """A note is kept as a commit under refs/notes, outside the repo's history."""
+    _run(git_repo, "notes", "add", "-m", "a note on the newest commit")
+
+    assert [c["message"] for c in get_git_log(git_repo)] == [
+        "add main script",
+        "initial commit",
+    ]
+
+
+@pytest.mark.parametrize("with_commits", [True, False])
+def test_branch_sharing_its_name_with_a_tag_is_counted(git_repo, with_commits):
+    """git writes such a branch's short name as heads/<name>: the full ref is read."""
+    branch = _run(git_repo, "branch", "--show-current")
+    _run(git_repo, "tag", branch, "HEAD~1")
+    sha_to_branch: dict[str, str] | None = {} if with_commits else None
+
+    branches = get_branches(git_repo, sha_to_branch=sha_to_branch)
+
+    assert [(b["name"], b["commit_count"]) for b in branches] == [(branch, 2)]
+    if sha_to_branch is not None:
+        assert set(sha_to_branch.values()) == {branch}

@@ -13,10 +13,12 @@ from github.Repository import Repository
 
 from .db import AFFILIATIONS
 
-# PyGithub sets its logger to INFO with a stderr handler on import, so notices
-# such as "Following Github server redirection" for a renamed repo land in the
-# middle of a progress line. Its warnings and errors still show.
-logging.getLogger("github").setLevel(logging.WARNING)
+# PyGithub sets its logger to INFO with a stderr handler on import, so its
+# requester's notices, such as "Following Github server redirection" for a
+# renamed repo, land in the middle of a progress line. Only the requester is
+# quieted: the retry logic says at INFO that it is waiting for the rate limit
+# to reset, which can take an hour, and warnings and errors still show.
+logging.getLogger("github.Requester").setLevel(logging.WARNING)
 
 EMPTY_REPO_STATUS = 409
 """GitHub's answer to a commits request on a repo with no commits."""
@@ -81,13 +83,15 @@ class GitHubClient:
         a repo under more than one keeps the first, so precedence follows that
         order. With ``owner_only`` only the first runs. For any other user only
         public owned repos are visible, tagged ``owner``, and the last value is
-        false: such a listing says nothing about private repos. Logins are
+        false: such a listing says nothing about private repos. The same goes
+        for any user when there is no token. Logins are
         compared without regard to case, as GitHub does. An error identifying
         the token's user propagates: a run that cannot tell who it is must not
         go on to delete anything.
         """
         affiliations = list(AFFILIATIONS[:1] if owner_only else AFFILIATIONS)
-        candidate = self.client.get_user()
+        # With no token there is no account to ask after, and asking is a 401.
+        candidate = self.client.get_user() if self.token else None
         if not (
             isinstance(candidate, AuthenticatedUser)
             and candidate.login.casefold() == username.casefold()
@@ -238,13 +242,14 @@ class GitHubClient:
 
         Any other API error propagates rather than yielding ``None``: the caller
         decides whether the repo counts as fetched, and a README already stored
-        is not blanked by a request that failed.
+        is not blanked by a request that failed. Bytes that are not UTF-8 are
+        replaced: an error here would repeat on every run.
         """
         try:
             readme = repo.get_readme()
         except UnknownObjectException:
             return None
-        return readme.decoded_content.decode("utf-8")
+        return readme.decoded_content.decode("utf-8", errors="replace")
 
     def get_rate_limit(self) -> dict[str, Any]:
         """Get current rate limit status."""

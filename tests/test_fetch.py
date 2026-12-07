@@ -1,6 +1,7 @@
 """Tests for the fetch flow, with the GitHub client replaced by a fake."""
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,8 @@ from repohub.fetch import (
         ("2026-01-02T00:00:00+00:00", "2026-01-01T00:00:00+00:00", True),
         ("2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00", False),
         ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00+00:00", False),
+        # A repo never fetched in full is due, pushed to or not.
+        (None, RETRY_STAMP, True),
         # A naive stamp is read as UTC.
         ("2026-01-02T00:00:00", "2026-01-01T00:00:00+00:00", True),
     ],
@@ -51,7 +54,7 @@ class FakeRepo:
 
     owner_login: str
     name: str
-    pushed_at: str
+    pushed_at: str | None
 
     @property
     def full_name(self) -> str:
@@ -403,6 +406,21 @@ def test_failed_full_fetch_is_retried_next_run(config, fake):
     assert fake.full_calls == ["testuser/mine"]
 
 
+def test_failed_full_fetch_of_a_repo_never_pushed_to_is_retried(config, fake):
+    """An empty new repo has no push to compare: its failed fetch is still due."""
+    fake.listing.append((FakeRepo("testuser", "empty", None), "owner"))
+    fake.fail_full.add("testuser/empty")
+    fetch_repos(config, verbose=False)
+    fake.fail_full.clear()
+    fake.full_calls.clear()
+
+    counts = fetch_repos(config, verbose=False)
+
+    assert fake.full_calls == ["testuser/empty"]
+    assert counts["changed"] == 1
+    assert _rows(config)["empty"]["fetched_at"] != RETRY_STAMP
+
+
 def test_failed_stats_keeps_previous_fetched_at(config, fake):
     """A stats error after a good run rolls fetched_at back so it is retried."""
     fetch_repos(config, verbose=False)
@@ -434,6 +452,30 @@ def test_push_during_run_is_caught_next_run(config, fake):
 
     assert counts["changed"] == 2
     assert len(fake.full_calls) == 2
+
+
+def test_push_during_a_single_repo_fetch_is_caught_next_run(config, fake):
+    """`update --repo` stamps the fetch before it reads the repo, not after."""
+    fake.push_during_full = True
+    fetch_single_repo(config, "testuser/mine", verbose=False)
+    fake.push_during_full = False
+    fake.full_calls.clear()
+
+    fetch_repos(config, verbose=False)
+
+    assert "testuser/mine" in fake.full_calls
+
+
+def test_push_is_caught_when_this_clock_runs_ahead_of_githubs(config, fake):
+    """A push just after a run, stamped by a clock a minute behind, is still due."""
+    fetch_repos(config, verbose=False)
+    fake.full_calls.clear()
+    behind = datetime.now(UTC) - timedelta(minutes=1)
+    fake.listing[0][0].pushed_at = behind.isoformat()
+
+    fetch_repos(config, verbose=False)
+
+    assert fake.full_calls == ["testuser/mine"]
 
 
 def test_deletion_scoped_to_affiliations_the_listing_covered(config, fake):
@@ -519,7 +561,7 @@ def test_fetch_commit_stats_updates_every_repo(config, fake):
     fetch_repos(config, verbose=False, skip_stats=True)
     assert all(r["unique_committers"] == 0 for r in _rows(config).values())
 
-    assert fetch_commit_stats(config, verbose=False) == 2
+    assert fetch_commit_stats(config, verbose=False) == {"total": 2, "failed": 0}
 
     assert all(r["unique_committers"] == 2 for r in _rows(config).values())
 
@@ -528,7 +570,7 @@ def test_fetch_commit_stats_error_skips_only_that_repo(config, fake, capsys):
     fetch_repos(config, verbose=False, skip_stats=True)
     fake.fail_stats.add("someorg/theirs")
 
-    assert fetch_commit_stats(config, verbose=True) == 2
+    assert fetch_commit_stats(config, verbose=True) == {"total": 2, "failed": 1}
 
     rows = _rows(config)
     assert rows["mine"]["unique_committers"] == 2
@@ -536,11 +578,32 @@ def test_fetch_commit_stats_error_skips_only_that_repo(config, fake, capsys):
     assert "error: 502" in capsys.readouterr().out
 
 
+def test_interrupted_fetch_of_one_kind_keeps_the_repos_already_done(config, fake):
+    """Each repo is committed as it finishes, as in a full fetch."""
+
+    class Stop(BaseException):
+        pass
+
+    def stop(repo):
+        if repo.full_name == "someorg/theirs":
+            raise Stop
+        return original(repo)
+
+    fetch_repos(config, verbose=False, skip_stats=True)
+    original = fake.get_commit_stats
+    fake.get_commit_stats = stop
+
+    with pytest.raises(Stop):
+        fetch_commit_stats(config, verbose=False)
+
+    assert _rows(config)["mine"]["unique_committers"] == 2
+
+
 def test_fetch_readmes_stores_every_readme(config, fake):
     fetch_repos(config, verbose=False, skip_readmes=True)
     assert _readmes(config) == {}
 
-    assert fetch_readmes(config, verbose=False) == 2
+    assert fetch_readmes(config, verbose=False) == {"total": 2, "failed": 0}
 
     assert _readmes(config) == {
         "https://github.com/testuser/mine": "# mine",
@@ -552,7 +615,7 @@ def test_fetch_readmes_error_skips_only_that_repo(config, fake, capsys):
     fetch_repos(config, verbose=False, skip_readmes=True)
     fake.fail_readme.add("testuser/mine")
 
-    assert fetch_readmes(config, verbose=True) == 2
+    assert fetch_readmes(config, verbose=True) == {"total": 2, "failed": 1}
 
     assert _readmes(config) == {"https://github.com/someorg/theirs": "# theirs"}
     assert "error: 502" in capsys.readouterr().out
@@ -641,7 +704,7 @@ def test_fetch_languages_fills_every_repo(config, fake):
     assert fetch_repos(config, verbose=False)["unchanged"] == 2
     assert all(r["languages"] is None for r in _rows(config).values())
 
-    assert fetch_languages(config, verbose=False) == 2
+    assert fetch_languages(config, verbose=False) == {"total": 2, "failed": 0}
 
     rows = _rows(config)
     assert all(r["languages"] == LANGUAGES_JSON for r in rows.values())
@@ -652,7 +715,7 @@ def test_fetch_languages_error_skips_only_that_repo(config, fake, capsys):
     fetch_repos(config, verbose=False, skip_languages=True)
     fake.fail_languages.add("someorg/theirs")
 
-    assert fetch_languages(config, verbose=True) == 1
+    assert fetch_languages(config, verbose=True) == {"total": 2, "failed": 1}
 
     rows = _rows(config)
     assert rows["mine"]["languages"] == LANGUAGES_JSON
@@ -665,7 +728,7 @@ def test_fetch_languages_looks_up_each_repo_lazily(config, fake):
     fetch_repos(config, verbose=False, skip_languages=True)
     fake.lookups.clear()
 
-    assert fetch_languages(config, verbose=False) == 2
+    assert fetch_languages(config, verbose=False) == {"total": 2, "failed": 0}
 
     assert sorted(fake.lookups) == [("someorg/theirs", True), ("testuser/mine", True)]
 
@@ -765,7 +828,9 @@ def test_listing_without_private_repos_keeps_private_rows(config, fake):
     fetch_repos(config, verbose=False)
     with get_connection(config.db_path) as conn:
         conn.execute("UPDATE repositories SET is_private = 1 WHERE name = 'mine'")
-        conn.execute("UPDATE repositories SET affiliation = 'owner'")
+        conn.execute(
+            "UPDATE repositories SET affiliation = 'owner', owner = 'testuser'"
+        )
         conn.commit()
     fake.listing = []
     fake.sees_private = False
@@ -779,6 +844,42 @@ def test_listing_without_private_repos_keeps_private_rows(config, fake):
 
     assert counts["removed"] == 1
     assert sorted(_rows(config)) == ["mine", "other"]
+
+
+def _list_as_another_account(fake, *names: str) -> None:
+    """Make the fake answer as a listing of the account ``someone``."""
+    listing = [
+        (FakeRepo("someone", name, "2026-01-01T00:00:00+00:00"), "owner")
+        for name in names
+    ]
+    fake.listing = listing
+    fake.list_repos = lambda username, owner_only=False: (listing, ["owner"], False)
+
+
+def test_listing_of_another_account_keeps_the_catalogs_own_rows(config, fake):
+    """`update --user someone` lists none of the catalog's repos: they all stay."""
+    fetch_repos(config, verbose=False)
+    config.github_user = "someone"
+    _list_as_another_account(fake, "theirs-too")
+
+    counts = fetch_repos(config, verbose=False)
+
+    assert counts["removed"] == 0
+    assert sorted(_rows(config)) == ["mine", "theirs", "theirs-too"]
+    assert "https://github.com/testuser/mine" in _readmes(config)
+
+
+def test_listing_of_another_account_removes_that_accounts_gone_repos(config, fake):
+    fetch_repos(config, verbose=False)
+    config.github_user = "Someone"
+    _list_as_another_account(fake, "kept", "gone")
+    fetch_repos(config, verbose=False)
+    _list_as_another_account(fake, "kept")
+
+    counts = fetch_repos(config, verbose=False)
+
+    assert counts["removed"] == 1
+    assert sorted(_rows(config)) == ["kept", "mine", "theirs"]
 
 
 def test_error_partway_keeps_the_repos_already_fetched(config, fake):
@@ -816,3 +917,78 @@ def test_refresh_twice_does_not_rebuild_from_its_own_dump(
     refresh(config, tmp_path / "repos", verbose=False)
 
     assert "already matches the dump" in capsys.readouterr().out
+
+
+@pytest.fixture
+def cli(config, fake, monkeypatch):
+    """Run a command against the fake client and the test's data directory."""
+    from typer.testing import CliRunner
+
+    from repohub.cli import app
+    from repohub.config import set_data_dir
+
+    monkeypatch.setenv("REPOHUB_DATA_DIR", str(config.data_dir))
+    monkeypatch.setenv("GITHUB_USER", "testuser")
+    set_data_dir(None)
+    return lambda *args: CliRunner().invoke(app, list(args))
+
+
+def test_update_command_exits_1_when_a_repo_failed(cli, fake):
+    fake.fail_stats.add("testuser/mine")
+
+    result = cli("update", "--quiet")
+
+    assert result.exit_code == 1
+    assert "1 failed" in result.output
+    assert "Update complete." not in result.output
+
+
+def test_update_command_exits_0_when_every_repo_was_fetched(cli):
+    result = cli("update", "--quiet")
+
+    assert result.exit_code == 0, result.output
+    assert "Update complete." in result.output
+
+
+def test_update_repo_command_exits_1_when_a_detail_failed(cli, fake):
+    fake.fail_readme.add("testuser/mine")
+
+    result = cli("update", "--repo", "mine")
+
+    assert result.exit_code == 1
+    assert "readme error" in result.output
+    assert "Update complete." not in result.output
+
+
+@pytest.mark.parametrize(
+    ("kind", "failing"),
+    [
+        ("stats", "fail_stats"),
+        ("readme", "fail_readme"),
+        ("languages", "fail_languages"),
+    ],
+)
+def test_fetch_command_exits_1_when_a_repo_failed(cli, fake, kind, failing):
+    assert cli("update", "--quiet").exit_code == 0
+    getattr(fake, failing).add("testuser/mine")
+
+    result = cli("fetch", kind, "--quiet")
+
+    assert result.exit_code == 1
+    assert "1 of 2 repos failed" in result.output
+    assert "Done." not in result.output
+
+
+def test_refresh_command_exits_0_when_a_repo_failed(cli, fake, tmp_path, monkeypatch):
+    """A scheduled refresh goes on to its dump: the repo is retried next run."""
+    monkeypatch.setattr(
+        "repohub.scan.scan_local",
+        lambda db_path, repos_dir, verbose=False: {"scanned": 0, "skipped": 0},
+    )
+    fake.fail_stats.add("testuser/mine")
+
+    result = cli("refresh", "--quiet", "--repos-dir", str(tmp_path))
+
+    assert result.exit_code == 0, result.output
+    assert "1 failed" in result.output
+    assert "Wrote" in result.output

@@ -355,6 +355,25 @@ def test_delete_missing_repos_public_only_keeps_private_rows(db_path, sample_rep
     assert names == ["private"]
 
 
+def test_delete_missing_repos_scoped_to_an_owner(db_path, sample_repo):
+    """With ``owner``, only that account's rows are candidates, in any case."""
+    theirs = {
+        **sample_repo,
+        "url": "https://github.com/Someone/gone",
+        "name": "gone",
+        "owner": "Someone",
+    }
+    kept = {**theirs, "url": "https://github.com/Someone/kept", "name": "kept"}
+    with get_connection(db_path) as conn:
+        for repo in (sample_repo, theirs, kept):
+            upsert_repository(conn, repo)
+
+        deleted = delete_missing_repos(conn, [kept["url"]], owner="someone")
+
+        assert deleted == 1
+        assert [r["name"] for r in get_all_repositories(conn)] == ["kept", "testrepo"]
+
+
 def test_affiliation_defaults_to_owner_and_is_never_null(db_path, sample_repo):
     with get_connection(db_path) as conn:
         upsert_repository(conn, sample_repo)
@@ -446,3 +465,30 @@ def test_upsert_branch(db_path, sample_repo):
         ).fetchone()
         assert row["is_default"] == 1
         assert row["commit_count"] == 50
+
+
+def test_nul_characters_are_stripped_from_stored_text(db_path, sample_repo):
+    """SQLite's quote() stops at a NUL, so a dump would cut the text there."""
+    with get_connection(db_path) as conn:
+        upsert_repository(conn, sample_repo)
+        upsert_readme(conn, sample_repo["url"], "before\x00after")
+        upsert_commit(
+            conn,
+            {
+                "repo_url": sample_repo["url"],
+                "sha": "abc123",
+                "branch": "main",
+                "author_name": "Jane\x00 Doe",
+                "author_email": "jane\x00@example.com",
+                "committed_at": "2024-06-01T00:00:00Z",
+                "message": "first\x00 line",
+            },
+        )
+
+        readme = conn.execute("SELECT quote(content) FROM readmes").fetchone()[0]
+        commit = conn.execute(
+            "SELECT author_name, author_email, message FROM commits"
+        ).fetchone()
+
+    assert readme == "'beforeafter'"
+    assert tuple(commit) == ("Jane Doe", "jane@example.com", "first line")

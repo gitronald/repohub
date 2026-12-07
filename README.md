@@ -31,10 +31,12 @@ repohub/
 
 ### Installation
 
-Requires Python 3.14 or later. Install the CLI as a uv tool from GitHub:
+Requires Python 3.14 or later. Install the CLI from PyPI, as a uv tool or with
+pip:
 
 ```bash
-uv tool install git+https://github.com/gitronald/repohub.git
+uv tool install repohub
+pip install repohub
 ```
 
 For development, install from source:
@@ -59,7 +61,8 @@ uv sync
 
 Each value resolves from its flag, then the environment, then a per-host config
 file, then the default. The file is `$XDG_CONFIG_HOME/repohub/.env` (default
-`~/.config/repohub/.env`), with `KEY=value` lines as in `.env.example`.
+`~/.config/repohub/.env`), with `KEY=value` lines as in
+[`.env.example`](https://github.com/gitronald/repohub/blob/main/.env.example).
 `GITHUB_TOKEN` is the exception: it is read from the environment only. With no
 user and no token, a command that needs GitHub exits and says what to set.
 
@@ -67,6 +70,10 @@ user and no token, a command that needs GitHub exits and says what to set.
 look, so pass it on with `export GITHUB_TOKEN=$(gh auth token)`. Private repos
 are listed only for the account the token belongs to: without a token, or for
 any other account, repohub sees public repos alone.
+
+A run without a token needs `GITHUB_USER` or `--user` to name the account.
+GitHub allows such a run 60 requests an hour, which covers a few repos: a run
+that needs more waits for the limit to reset.
 
 ```
 repohub config set REPOHUB_DATA_DIR ~/data/repohub    # write it to the config file
@@ -102,7 +109,10 @@ repohub init
 Bring the whole catalog up to date in one command, for scheduled or scripted
 runs. It runs `load` to take in an existing `repos.sql`, `update` to fetch each
 repo's data from GitHub, `local scan` to read commits and branches from the
-local clones, and `dump` to rewrite `repos.sql`, in that order.
+local clones, and `dump` to rewrite `repos.sql`, in that order. A repo that
+could not be fetched is counted in the summary and fetched again on the next
+run; it does not stop the run or change its exit status, so a scheduled refresh
+still writes its dump.
 
 ```
 repohub refresh
@@ -127,7 +137,8 @@ repohub update --repo my-repo   # one repo, by name or owner/name, fetched in fu
 ```
 
 A repo fetched with a `--skip` option stays due, so the next `update` without
-one fetches it in full.
+one fetches it in full. So does a repo that could not be fetched, and `update`
+then exits 1.
 
 ### fetch
 
@@ -141,14 +152,17 @@ repohub fetch readme       # README text
 repohub fetch languages    # bytes per language
 ```
 
+Each repo is saved as it finishes, and a run in which a repo failed exits 1.
+
 ### local
 
 Commands that read the local clones under the repos directory.
 
 `local scan` fills the `commits` and `branches` tables. It looks one level deep
 in the repos directory and matches a clone to a catalogued repo by its `origin`
-URL (`https://github.com/<owner>/<name>` or `git@github.com:<owner>/<name>`); a
-clone that matches none is skipped. Commits are kept for owned repos only, and
+URL, in any form GitHub takes (`https://github.com/<owner>/<name>`,
+`git@github.com:<owner>/<name>`, `ssh://git@github.com/<owner>/<name>`) and
+without regard to case; a clone that matches none is skipped. Commits are kept for owned repos only, and
 a repo's branch rows are replaced by the clone's branches.
 
 ```
@@ -264,7 +278,10 @@ then `REPOHUB_DATA_DIR` in the environment, then the per-host config file, then
   [Tables](#tables). `init` creates it with the tables empty. `load` and `dump`
   add a one-row `load_state` table, the hash of the `repos.sql` it matches.
 - `repos.sql`: the four tables as SQL text, written by `dump` and read by
-  `load`. It holds the `commits` of owned repos only.
+  `load`. It holds the `commits` of owned repos only. When it is kept in a git
+  repo, mark it `repos.sql -text` in that repo's `.gitattributes`: git's
+  end-of-line conversion would otherwise change the line endings inside README
+  and commit text, and the file would stop matching the database it came from.
 
 ### Exports
 
@@ -314,7 +331,7 @@ repo listing carries; only a full fetch fills `subscribers_count`,
 | `last_commit` | TEXT |  | When the newest commit on the default branch was committed. ISO 8601, UTC. |
 | `unique_committers` | INTEGER | 0 | The number of contributors GitHub lists, anonymous ones included. |
 | `languages` | TEXT |  | The whole language breakdown as JSON text: each language mapped to its size in bytes, largest first and then by name (`{"Python": 156577, "CSS": 10755}`). `NULL` until fetched, `{}` when GitHub found no code. |
-| `fetched_at` | TEXT |  | When the row was last fetched in full. `1970-01-01T00:00:00+00:00` until a full fetch has succeeded. Never `NULL`. |
+| `fetched_at` | TEXT |  | When the row's last full fetch started, less five minutes: a margin for a host clock that runs ahead of GitHub's. `1970-01-01T00:00:00+00:00` until a full fetch has succeeded. Never `NULL`. |
 
 #### readmes
 
@@ -372,4 +389,4 @@ local scans run against git repos made in a temporary directory.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/gitronald/repohub/blob/main/LICENSE)
