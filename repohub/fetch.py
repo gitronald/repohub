@@ -140,7 +140,8 @@ def fetch_repos(
     Each repo is committed as it finishes, so an error partway through a run
     keeps the repos already done. Repos gone from GitHub are removed, within
     the affiliations the listing covered, unless a repo's listing entry could
-    not be read: a run that did not see every repo deletes none.
+    not be read: a run that did not see every repo deletes none. A listing of
+    an account the token does not belong to removes that account's repos only.
 
     Returns counts: ``total``, ``changed``, ``unchanged``, ``failed``,
     ``removed``.
@@ -149,8 +150,9 @@ def fetch_repos(
     init_db(config.db_path)
 
     started = now_iso()
+    account = config.require_account()
     listing, affiliations, sees_private = client.list_repos(
-        config.require_account(), owner_only=owner_only
+        account, owner_only=owner_only
     )
     total = len(listing)
     complete = not (skip_stats or skip_readmes or skip_languages)
@@ -214,8 +216,14 @@ def fetch_repos(
                     progress.finish("ok")
 
         if listed_all:
+            # A listing that cannot see private repos is another account's (or
+            # made without a token), and holds that account's repos alone.
             counts["removed"] = delete_missing_repos(
-                conn, urls, affiliations, public_only=not sees_private
+                conn,
+                urls,
+                affiliations,
+                public_only=not sees_private,
+                owner=None if sees_private else account,
             )
             conn.commit()
 

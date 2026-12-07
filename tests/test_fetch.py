@@ -765,7 +765,9 @@ def test_listing_without_private_repos_keeps_private_rows(config, fake):
     fetch_repos(config, verbose=False)
     with get_connection(config.db_path) as conn:
         conn.execute("UPDATE repositories SET is_private = 1 WHERE name = 'mine'")
-        conn.execute("UPDATE repositories SET affiliation = 'owner'")
+        conn.execute(
+            "UPDATE repositories SET affiliation = 'owner', owner = 'testuser'"
+        )
         conn.commit()
     fake.listing = []
     fake.sees_private = False
@@ -779,6 +781,42 @@ def test_listing_without_private_repos_keeps_private_rows(config, fake):
 
     assert counts["removed"] == 1
     assert sorted(_rows(config)) == ["mine", "other"]
+
+
+def _list_as_another_account(fake, *names: str) -> None:
+    """Make the fake answer as a listing of the account ``someone``."""
+    listing = [
+        (FakeRepo("someone", name, "2026-01-01T00:00:00+00:00"), "owner")
+        for name in names
+    ]
+    fake.listing = listing
+    fake.list_repos = lambda username, owner_only=False: (listing, ["owner"], False)
+
+
+def test_listing_of_another_account_keeps_the_catalogs_own_rows(config, fake):
+    """`update --user someone` lists none of the catalog's repos: they all stay."""
+    fetch_repos(config, verbose=False)
+    config.github_user = "someone"
+    _list_as_another_account(fake, "theirs-too")
+
+    counts = fetch_repos(config, verbose=False)
+
+    assert counts["removed"] == 0
+    assert sorted(_rows(config)) == ["mine", "theirs", "theirs-too"]
+    assert "https://github.com/testuser/mine" in _readmes(config)
+
+
+def test_listing_of_another_account_removes_that_accounts_gone_repos(config, fake):
+    fetch_repos(config, verbose=False)
+    config.github_user = "Someone"
+    _list_as_another_account(fake, "kept", "gone")
+    fetch_repos(config, verbose=False)
+    _list_as_another_account(fake, "kept")
+
+    counts = fetch_repos(config, verbose=False)
+
+    assert counts["removed"] == 1
+    assert sorted(_rows(config)) == ["kept", "mine", "theirs"]
 
 
 def test_error_partway_keeps_the_repos_already_fetched(config, fake):

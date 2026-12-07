@@ -355,6 +355,25 @@ def test_delete_missing_repos_public_only_keeps_private_rows(db_path, sample_rep
     assert names == ["private"]
 
 
+def test_delete_missing_repos_scoped_to_an_owner(db_path, sample_repo):
+    """With ``owner``, only that account's rows are candidates, in any case."""
+    theirs = {
+        **sample_repo,
+        "url": "https://github.com/Someone/gone",
+        "name": "gone",
+        "owner": "Someone",
+    }
+    kept = {**theirs, "url": "https://github.com/Someone/kept", "name": "kept"}
+    with get_connection(db_path) as conn:
+        for repo in (sample_repo, theirs, kept):
+            upsert_repository(conn, repo)
+
+        deleted = delete_missing_repos(conn, [kept["url"]], owner="someone")
+
+        assert deleted == 1
+        assert [r["name"] for r in get_all_repositories(conn)] == ["kept", "testrepo"]
+
+
 def test_affiliation_defaults_to_owner_and_is_never_null(db_path, sample_repo):
     with get_connection(db_path) as conn:
         upsert_repository(conn, sample_repo)

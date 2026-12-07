@@ -378,6 +378,7 @@ def delete_missing_repos(
     affiliations: Iterable[str] | None = None,
     *,
     public_only: bool = False,
+    owner: str | None = None,
 ) -> int:
     """Delete repos not in ``current_urls``. Returns the number of deleted repos.
 
@@ -385,7 +386,10 @@ def delete_missing_repos(
     candidates, so a run that listed only owned repos never deletes the
     affiliated ones it did not look at. With ``public_only``, private rows are
     never candidates: a listing that could not see private repos says nothing
-    about them. A deleted repo's README, commits, and branches go with it.
+    about them. With ``owner``, only that account's rows are candidates, in
+    whatever case the login is written: a listing of one account says nothing
+    about another's repos. A deleted repo's README, commits, and branches go
+    with it.
     """
     if not current_urls:
         return 0
@@ -400,6 +404,9 @@ def delete_missing_repos(
         params.extend(affiliations)
     if public_only:
         where += " AND is_private = 0"
+    if owner is not None:
+        where += " AND lower(owner) = lower(?)"
+        params.append(owner)
     gone = f"SELECT url FROM repositories WHERE {where}"
     # Foreign keys are not enforced on these connections, so the rows that
     # hang off a repo are deleted here, before the repo itself.
