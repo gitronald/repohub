@@ -1,5 +1,6 @@
 """Scan local git repositories for commit and branch data, and unlanded work."""
 
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -39,15 +40,33 @@ def find_local_repos(repos_dir: Path) -> list[Path]:
     return repos
 
 
+_GITHUB_REMOTE = re.compile(
+    r"""
+    (?:
+        (?:https?|ssh|git)://(?:[^@/]+@)?github\.com(?::\d+)?/  # a URL, user or not
+        | (?:[^@/]+@)?github\.com:                              # git@github.com:
+    )
+    (?P<owner>[^/]+)/(?P<name>[^/]+?)
+    (?:\.git)?/*
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
 def get_remote_url(repo_path: Path) -> str | None:
-    """Get the origin remote URL for a local repo."""
+    """The origin remote of a local repo, as the catalog writes a repo's URL.
+
+    Every form of a GitHub remote (HTTPS with or without a user, SSH as a URL
+    or as ``git@github.com:``, a trailing ``.git`` or ``/``) comes back as
+    ``https://github.com/<owner>/<name>``, with the owner and name in the case
+    the remote has them. A remote on another host loses only its ``.git``.
+    """
     result = _git(repo_path, "remote", "get-url", "origin")
     if result.returncode != 0:
         return None
     url = result.stdout.strip()
-    # Normalize SSH URLs to HTTPS
-    if url.startswith("git@github.com:"):
-        url = url.replace("git@github.com:", "https://github.com/")
+    if match := _GITHUB_REMOTE.fullmatch(url):
+        return f"https://github.com/{match['owner']}/{match['name']}"
     return url.removesuffix(".git")
 
 
@@ -262,36 +281,37 @@ def scan_repo(
 def scan_local(db_path: Path, repos_dir: Path, verbose: bool = False) -> dict[str, int]:
     """Scan all local repos and populate commit/branch data.
 
-    Matches local repos to database entries by remote URL. Commit history is
-    kept for owned repos only: other repos get their branches, and any commits
-    held for them are deleted, whether or not they are cloned here.
+    Matches local repos to database entries by remote URL, without regard to
+    case, as GitHub reads an owner and a name. Commit history is kept for owned
+    repos only: other repos get their branches, and any commits held for them
+    are deleted, whether or not they are cloned here.
     """
     with get_connection(db_path) as conn:
-        affiliation_by_url = dict(
-            conn.execute("SELECT url, affiliation FROM repositories")
-        )
+        catalog = {
+            url.casefold(): (url, affiliation)
+            for url, affiliation in conn.execute(
+                "SELECT url, affiliation FROM repositories"
+            )
+        }
         delete_unowned_commits(conn)
         conn.commit()
 
     local_repos = find_local_repos(repos_dir)
     stats = {"scanned": 0, "skipped": 0, "total_commits": 0, "total_branches": 0}
 
-    matched: list[tuple[Path, str]] = []
+    matched: list[tuple[Path, str, str]] = []
     for repo_path in local_repos:
         remote_url = get_remote_url(repo_path)
-        if remote_url and remote_url in affiliation_by_url:
-            matched.append((repo_path, remote_url))
+        if remote_url and remote_url.casefold() in catalog:
+            matched.append((repo_path, *catalog[remote_url.casefold()]))
         else:
             stats["skipped"] += 1
 
     with Progress(len(matched), enabled=verbose) as progress:
-        for repo_path, remote_url in matched:
+        for repo_path, repo_url, affiliation in matched:
             progress.start(repo_path.name)
             result = scan_repo(
-                repo_path,
-                remote_url,
-                db_path,
-                with_commits=is_owned(affiliation_by_url[remote_url]),
+                repo_path, repo_url, db_path, with_commits=is_owned(affiliation)
             )
             progress.finish(
                 f"{result['commits']} commits, {result['branches']} branches"

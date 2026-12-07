@@ -151,8 +151,9 @@ Commands that read the local clones under the repos directory.
 
 `local scan` fills the `commits` and `branches` tables. It looks one level deep
 in the repos directory and matches a clone to a catalogued repo by its `origin`
-URL (`https://github.com/<owner>/<name>` or `git@github.com:<owner>/<name>`); a
-clone that matches none is skipped. Commits are kept for owned repos only, and
+URL, in any form GitHub takes (`https://github.com/<owner>/<name>`,
+`git@github.com:<owner>/<name>`, `ssh://git@github.com/<owner>/<name>`) and
+without regard to case; a clone that matches none is skipped. Commits are kept for owned repos only, and
 a repo's branch rows are replaced by the clone's branches.
 
 ```
