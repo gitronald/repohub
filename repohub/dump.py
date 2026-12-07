@@ -3,6 +3,7 @@
 import hashlib
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import datetime
 from functools import cache
@@ -67,19 +68,18 @@ def _table_layout(table: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     )
 
 
-def render_dump(conn: sqlite3.Connection) -> str:
-    """The dump's text. The same data always renders to the same text."""
-    lines = ["BEGIN TRANSACTION;"]
+def _dump_lines(conn: sqlite3.Connection) -> Iterator[str]:
+    """The dump's lines. The same data always renders to the same lines."""
+    yield "BEGIN TRANSACTION;"
     for table, key in DUMP_TABLES.items():
         statements, columns = _table_layout(table)
-        lines.extend(statements)
+        yield from statements
         names = ", ".join(columns)
         quoted = ", ".join(f"quote({column})" for column in columns)
         where = ROW_FILTERS.get(table, "")
         for row in conn.execute(f"SELECT {quoted} FROM {table} {where} ORDER BY {key}"):
-            lines.append(f"INSERT INTO {table}({names}) VALUES({', '.join(row)});")
-    lines.append("COMMIT;")
-    return "\n".join(lines) + "\n"
+            yield f"INSERT INTO {table}({names}) VALUES({', '.join(row)});"
+    yield "COMMIT;"
 
 
 def write_dump(db_path: Path) -> Path:
@@ -89,19 +89,21 @@ def write_dump(db_path: Path) -> Path:
     dump it wrote itself has nothing to do.
     """
     init_db(db_path)
-    with get_connection(db_path) as conn:
-        data = render_dump(conn).encode("utf-8")
-
     output = dump_path(db_path)
     temp = _temp_beside(output)
+    digest = hashlib.sha256()
     try:
-        temp.write_bytes(data)
-        os.replace(temp, output)
+        with get_connection(db_path) as conn:
+            with temp.open("wb") as stream:
+                for line in _dump_lines(conn):
+                    data = f"{line}\n".encode()
+                    stream.write(data)
+                    digest.update(data)
+            os.replace(temp, output)
+            _record_hash(conn, digest.hexdigest())
+            conn.commit()
     finally:
         temp.unlink(missing_ok=True)
-    with get_connection(db_path) as conn:
-        _record_hash(conn, hashlib.sha256(data).hexdigest())
-        conn.commit()
     return output
 
 
