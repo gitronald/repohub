@@ -737,3 +737,13 @@ def test_refresh_command_refuses_a_missing_directory(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "Not a directory" in result.output
     assert not (tmp_path / "repos.db").exists()
+
+
+def test_git_log_leaves_out_git_notes(git_repo):
+    """A note is kept as a commit under refs/notes, outside the repo's history."""
+    _run(git_repo, "notes", "add", "-m", "a note on the newest commit")
+
+    assert [c["message"] for c in get_git_log(git_repo)] == [
+        "add main script",
+        "initial commit",
+    ]

@@ -73,13 +73,21 @@ def get_remote_url(repo_path: Path) -> str | None:
 def get_git_log(repo_path: Path) -> list[dict[str, Any]]:
     """Extract commit data from git log as structured records.
 
-    Every ref is read except the stash, whose entries are commits in git's
-    store but not in the repo's history. ``committed_at`` is the committer
-    date, the one GitHub reports for a repo's first and last commit.
+    Every ref is read except the stash and ``git notes``, whose entries are
+    commits in git's store but not in the repo's history. ``committed_at`` is
+    the committer date, the one GitHub reports for a repo's first and last
+    commit.
     """
     # Use null-byte delimiters to avoid issues with newlines in messages
     fmt = "%H%x00%an%x00%ae%x00%cI%x00%s"
-    result = _git(repo_path, "log", "--exclude=refs/stash", "--all", f"--format={fmt}")
+    result = _git(
+        repo_path,
+        "log",
+        "--exclude=refs/stash",
+        "--exclude=refs/notes/*",
+        "--all",
+        f"--format={fmt}",
+    )
     if result.returncode != 0:
         return []
 
