@@ -114,6 +114,18 @@ def test_topics_import_single_edit_per_repo(cli_env, monkeypatch):
     ]
 
 
+def test_topics_import_reads_a_csv_with_a_byte_order_mark(cli_env, monkeypatch):
+    """A spreadsheet's "CSV UTF-8" export starts with a byte-order mark."""
+    log = fake_gh(cli_env, monkeypatch, "")
+    csv_file = cli_env / "topics.csv"
+    csv_file.write_bytes(b"\xef\xbb\xbfname,topics\r\ntestrepo,a;b\r\n")
+    result = CliRunner().invoke(app, ["topics", "import", str(csv_file)])
+    assert result.exit_code == 0, result.output
+    assert log.read_text().splitlines() == [
+        "repo edit testuser/testrepo --add-topic=a --add-topic=b"
+    ]
+
+
 def test_topics_export_and_import_default_to_the_same_file(cli_env, monkeypatch):
     """With no path, both use topics.csv in the data directory."""
     log = fake_gh(cli_env, monkeypatch, "")
