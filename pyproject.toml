@@ -1,6 +1,6 @@
 [project]
 name = "repohub"
-version = "0.13.0"
+version = "0.13.1"
 description = "Tools for cataloging the GitHub repositories of an account"
 authors = [
     {name = "gitronald", email = "gitronald@users.noreply.github.com"}

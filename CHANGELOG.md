@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-07
+
 ### Added
 
 - repohub is on PyPI: `uv tool install repohub` or `pip install repohub`.
