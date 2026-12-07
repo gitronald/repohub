@@ -13,10 +13,12 @@ from github.Repository import Repository
 
 from .db import AFFILIATIONS
 
-# PyGithub sets its logger to INFO with a stderr handler on import, so notices
-# such as "Following Github server redirection" for a renamed repo land in the
-# middle of a progress line. Its warnings and errors still show.
-logging.getLogger("github").setLevel(logging.WARNING)
+# PyGithub sets its logger to INFO with a stderr handler on import, so its
+# requester's notices, such as "Following Github server redirection" for a
+# renamed repo, land in the middle of a progress line. Only the requester is
+# quieted: the retry logic says at INFO that it is waiting for the rate limit
+# to reset, which can take an hour, and warnings and errors still show.
+logging.getLogger("github.Requester").setLevel(logging.WARNING)
 
 EMPTY_REPO_STATUS = 409
 """GitHub's answer to a commits request on a repo with no commits."""

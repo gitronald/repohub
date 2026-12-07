@@ -133,6 +133,15 @@ def test_pygithub_info_notices_are_quiet():
     assert logger.isEnabledFor(logging.WARNING)
 
 
+def test_pygithub_rate_limit_notices_are_shown():
+    """A wait for the rate limit can last an hour, so its notice is not hidden."""
+    import logging
+
+    import repohub.github_api  # noqa: F401  (the import sets the level)
+
+    assert logging.getLogger("github.GithubRetry").isEnabledFor(logging.INFO)
+
+
 class StubAccount:
     """The token's own account: lists repos by affiliation."""
 
