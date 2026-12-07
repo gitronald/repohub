@@ -527,9 +527,11 @@ def config_set(
 
 
 def main():
+    from .dump import LoadError
+
     try:
         app()
-    except NoAccountError as error:
+    except (NoAccountError, LoadError) as error:
         print(error, file=sys.stderr)
         raise SystemExit(1) from None
 

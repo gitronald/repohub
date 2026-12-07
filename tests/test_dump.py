@@ -11,7 +11,7 @@ from repohub.db import (
     upsert_readme,
     upsert_repository,
 )
-from repohub.dump import dump_path, load_dump, write_dump
+from repohub.dump import LoadError, dump_path, load_dump, write_dump
 
 OWNED = "https://github.com/testuser/owned"
 OTHER = "https://github.com/someone/other"
@@ -420,3 +420,58 @@ def test_rebuild_keeps_the_file_another_process_has_open(db_path, tmp_path):
             "SELECT description FROM repositories WHERE url = ?", (OWNED,)
         ).fetchone()
     assert row["description"] == "written after the load"
+
+
+def _fresh_target(tmp_path, dump: bytes):
+    """An empty data directory holding ``dump`` as its repos.sql."""
+    target = tmp_path / "dst" / "repos.db"
+    target.parent.mkdir()
+    dump_path(target).write_bytes(dump)
+    return target
+
+
+@pytest.mark.parametrize(
+    ("spoil", "reason"),
+    [
+        (lambda dump: dump[: dump.rindex(b"COMMIT;")], "no final COMMIT"),
+        (lambda dump: dump[: len(dump) // 2].rsplit(b"\n", 1)[0] + b"\nINS", "INS"),
+        (lambda dump: dump.replace(b"INSERT INTO", b"INSERT IN", 1), "syntax"),
+        (lambda dump: dump + b"\xe9", "UTF-8"),
+    ],
+)
+def test_load_of_a_bad_dump_names_the_file(db_path, tmp_path, spoil, reason):
+    target = _fresh_target(tmp_path, spoil(write_dump(db_path).read_bytes()))
+
+    with pytest.raises(LoadError, match=reason) as error:
+        load_dump(target)
+
+    assert str(dump_path(target)) in str(error.value)
+    assert not target.exists()
+
+
+def test_load_over_a_file_that_is_not_a_database_names_it(db_path, tmp_path):
+    target = _fresh_target(tmp_path, write_dump(db_path).read_bytes())
+    target.write_bytes(b"not a database at all, just text" * 10)
+
+    with pytest.raises(LoadError) as error:
+        load_dump(target)
+
+    assert str(target) in str(error.value)
+    assert target.read_bytes().startswith(b"not a database")
+
+
+def test_load_command_reports_a_bad_dump_without_a_traceback(
+    db_path, tmp_path, monkeypatch, capsys
+):
+    from repohub.cli import main
+
+    target = _fresh_target(tmp_path, b"BEGIN TRANSACTION;\nnot sql;\nCOMMIT;\n")
+    monkeypatch.setattr(
+        "sys.argv", ["repohub", "--data-dir", str(target.parent), "load"]
+    )
+
+    with pytest.raises(SystemExit) as stopped:
+        main()
+
+    assert stopped.value.code == 1
+    assert str(dump_path(target)) in capsys.readouterr().err

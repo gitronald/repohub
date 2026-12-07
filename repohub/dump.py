@@ -3,8 +3,8 @@
 import hashlib
 import os
 import sqlite3
-from collections.abc import Iterator
-from contextlib import closing
+from collections.abc import Generator, Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -33,6 +33,10 @@ ROW_FILTERS = {
 later, so commits of other people's repos stay out even if a database holds some,
 and so does any row of a repo the catalog no longer lists.
 """
+
+
+class LoadError(RuntimeError):
+    """Raised when a load cannot read the dump or the database, naming the file."""
 
 
 def dump_path(db_path: Path) -> Path:
@@ -197,6 +201,33 @@ def _fill_branches(conn: sqlite3.Connection, source: str, target: str) -> int:
     return cursor.rowcount
 
 
+@contextmanager
+def _naming(path: Path, problem: str) -> Generator[None]:
+    """Turn a SQLite error met while working on ``path`` into a ``LoadError``."""
+    try:
+        yield
+    except sqlite3.Error as error:
+        raise LoadError(f"{path} {problem}: {error}") from error
+
+
+def _build_from_dump(temp: Path, sql_path: Path, data: bytes) -> None:
+    """Build a database at ``temp`` from a dump's bytes, with any table it lacks.
+
+    A dump is one transaction, so one cut short before its ``COMMIT`` would
+    build an empty database without an error: it is refused instead.
+    """
+    try:
+        script = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise LoadError(f"{sql_path} is not UTF-8 text: {error}") from error
+    with _naming(sql_path, "is not a dump repohub can load"):
+        with get_connection(temp) as conn:
+            conn.executescript(script)
+            if conn.in_transaction:
+                raise LoadError(f"{sql_path} is cut short: it has no final COMMIT")
+        init_db(temp)
+
+
 def _copy_database(source: Path, target: Path) -> None:
     """Replace ``target``'s contents with ``source``'s, through SQLite's backup.
 
@@ -230,44 +261,49 @@ def load_dump(db_path: Path, *, dump_only: bool = False) -> str:
 
     Language breakdowns and branches are filled in, not merged: a repo with none
     on the side that stays takes the other side's.
+
+    Raises ``LoadError``, naming the file, when the dump is not one this can
+    load (cut short, not SQL, not UTF-8) or the database cannot be read. The
+    database is then left as it was.
     """
-    data = dump_path(db_path).read_bytes()
+    sql_path = dump_path(db_path)
+    data = sql_path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     existing = db_path.exists()
-    if existing and not dump_only and _recorded_hash(db_path) == digest:
-        return "already matches the dump"
+    with _naming(db_path, "cannot be read as a database"):
+        if existing and not dump_only and _recorded_hash(db_path) == digest:
+            return "already matches the dump"
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
     temp = _temp_beside(db_path)
     kept_local = kept_languages = kept_branches = 0
     try:
-        with get_connection(temp) as conn:
-            conn.executescript(data.decode("utf-8"))
-        init_db(temp)
-        with get_connection(temp) as conn:
-            if existing and not dump_only:
-                conn.execute("ATTACH DATABASE ? AS old", (str(db_path),))
-                # Without a catalog the old file has nothing to keep.
-                if _columns(conn, "old", "repositories"):
-                    local = _newest_fetch(conn, "old")
-                    dumped = _newest_fetch(conn, "main")
-                    if local and (dumped is None or local > dumped):
-                        took = _union_commits(conn, "main", "old")
-                        filled = _fill_languages(conn, "main", "old")
-                        branches = _fill_branches(conn, "main", "old")
-                        conn.commit()
-                        return _outcome(
-                            f"kept: fetched {local.isoformat()}, after the dump",
-                            (took, "took {} commits from it"),
-                            (filled, "took the languages of {} repos from it"),
-                            (branches, "took {} branches from it"),
-                        )
-                    kept_local = _union_commits(conn, "old", "main")
-                    kept_languages = _fill_languages(conn, "old", "main")
-                    kept_branches = _fill_branches(conn, "old", "main")
-            _record_hash(conn, digest)
-            conn.commit()
-        _copy_database(temp, db_path)
+        _build_from_dump(temp, sql_path, data)
+        with _naming(db_path, "cannot be read as a database"):
+            with get_connection(temp) as conn:
+                if existing and not dump_only:
+                    conn.execute("ATTACH DATABASE ? AS old", (str(db_path),))
+                    # Without a catalog the old file has nothing to keep.
+                    if _columns(conn, "old", "repositories"):
+                        local = _newest_fetch(conn, "old")
+                        dumped = _newest_fetch(conn, "main")
+                        if local and (dumped is None or local > dumped):
+                            took = _union_commits(conn, "main", "old")
+                            filled = _fill_languages(conn, "main", "old")
+                            branches = _fill_branches(conn, "main", "old")
+                            conn.commit()
+                            return _outcome(
+                                f"kept: fetched {local.isoformat()}, after the dump",
+                                (took, "took {} commits from it"),
+                                (filled, "took the languages of {} repos from it"),
+                                (branches, "took {} branches from it"),
+                            )
+                        kept_local = _union_commits(conn, "old", "main")
+                        kept_languages = _fill_languages(conn, "old", "main")
+                        kept_branches = _fill_branches(conn, "old", "main")
+                _record_hash(conn, digest)
+                conn.commit()
+            _copy_database(temp, db_path)
     finally:
         temp.unlink(missing_ok=True)
     return _outcome(
