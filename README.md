@@ -31,10 +31,12 @@ repohub/
 
 ### Installation
 
-Requires Python 3.14 or later. Install the CLI as a uv tool from GitHub:
+Requires Python 3.14 or later. Install the CLI from PyPI, as a uv tool or with
+pip:
 
 ```bash
-uv tool install git+https://github.com/gitronald/repohub.git
+uv tool install repohub
+pip install repohub
 ```
 
 For development, install from source:
@@ -59,7 +61,8 @@ uv sync
 
 Each value resolves from its flag, then the environment, then a per-host config
 file, then the default. The file is `$XDG_CONFIG_HOME/repohub/.env` (default
-`~/.config/repohub/.env`), with `KEY=value` lines as in `.env.example`.
+`~/.config/repohub/.env`), with `KEY=value` lines as in
+[`.env.example`](https://github.com/gitronald/repohub/blob/main/.env.example).
 `GITHUB_TOKEN` is the exception: it is read from the environment only. With no
 user and no token, a command that needs GitHub exits and says what to set.
 
@@ -269,7 +272,10 @@ then `REPOHUB_DATA_DIR` in the environment, then the per-host config file, then
   [Tables](#tables). `init` creates it with the tables empty. `load` and `dump`
   add a one-row `load_state` table, the hash of the `repos.sql` it matches.
 - `repos.sql`: the four tables as SQL text, written by `dump` and read by
-  `load`. It holds the `commits` of owned repos only.
+  `load`. It holds the `commits` of owned repos only. When it is kept in a git
+  repo, mark it `repos.sql -text` in that repo's `.gitattributes`: git's
+  end-of-line conversion would otherwise change the line endings inside README
+  and commit text, and the file would stop matching the database it came from.
 
 ### Exports
 
@@ -377,4 +383,4 @@ local scans run against git repos made in a temporary directory.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/gitronald/repohub/blob/main/LICENSE)
