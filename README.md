@@ -319,7 +319,7 @@ repo listing carries; only a full fetch fills `subscribers_count`,
 | `last_commit` | TEXT |  | When the newest commit on the default branch was committed. ISO 8601, UTC. |
 | `unique_committers` | INTEGER | 0 | The number of contributors GitHub lists, anonymous ones included. |
 | `languages` | TEXT |  | The whole language breakdown as JSON text: each language mapped to its size in bytes, largest first and then by name (`{"Python": 156577, "CSS": 10755}`). `NULL` until fetched, `{}` when GitHub found no code. |
-| `fetched_at` | TEXT |  | When the row was last fetched in full. `1970-01-01T00:00:00+00:00` until a full fetch has succeeded. Never `NULL`. |
+| `fetched_at` | TEXT |  | When the row's last full fetch started, less five minutes: a margin for a host clock that runs ahead of GitHub's. `1970-01-01T00:00:00+00:00` until a full fetch has succeeded. Never `NULL`. |
 
 #### readmes
 

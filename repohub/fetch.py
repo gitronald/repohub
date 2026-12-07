@@ -2,7 +2,7 @@
 
 import sqlite3
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +16,6 @@ from .db import (
     get_fetched_at,
     get_stat_gaps,
     init_db,
-    now_iso,
     set_fetched_at,
     update_commit_stats,
     update_languages,
@@ -61,6 +60,21 @@ def _parse(stamp: str) -> datetime:
 
 RETRY_STAMP = "1970-01-01T00:00:00+00:00"
 """A ``fetched_at`` older than any push, so the next run fetches in full."""
+
+CLOCK_MARGIN = timedelta(minutes=5)
+"""How far this host's clock may run ahead of GitHub's without a push being missed."""
+
+
+def fetch_stamp() -> str:
+    """The ``fetched_at`` of a fetch that starts now: the time, less ``CLOCK_MARGIN``.
+
+    It is taken before the repo is read, so a push that lands during the fetch
+    is newer than it. ``pushed_at`` is stamped by GitHub's clock and this by
+    the host's, so without the margin a host running ahead would read a push
+    made just after its fetch as older than the fetch. The cost is that a repo
+    pushed within the margin before a fetch is fetched once more on the next run.
+    """
+    return (datetime.now(UTC) - CLOCK_MARGIN).isoformat()
 
 
 def _store_commit_stats(
@@ -132,7 +146,8 @@ def fetch_repos(
     The expensive calls (commit count, last commit, commit stats, README,
     languages) run only for repos pushed since their last full fetch, for new repos,
     or for every repo with ``force``. ``fetched_at`` is the time the run
-    started, so a push that lands during the run is still newer than it. A
+    started (see ``fetch_stamp``), so a push that lands during the run is
+    still newer than it. A
     repo whose expensive calls fail keeps its old ``fetched_at`` (or one
     older than any push, when new), so the next run tries it again, and so
     does one fetched with a ``skip_`` option set: it was not fetched in full.
@@ -151,7 +166,7 @@ def fetch_repos(
     client = GitHubClient()
     init_db(config.db_path)
 
-    started = now_iso()
+    started = fetch_stamp()
     account = config.require_account()
     listing, affiliations, sees_private = client.list_repos(
         account, owner_only=owner_only
@@ -255,9 +270,10 @@ def fetch_single_repo(
     if verbose:
         print(f"Fetching {full_name}...", end=" ", flush=True)
 
+    started = fetch_stamp()
     repo = client.get_repo(full_name)
     metadata = client.get_repo_metadata_full(repo)
-    metadata["fetched_at"] = now_iso()
+    metadata["fetched_at"] = started
 
     with get_connection(config.db_path) as conn:
         row = conn.execute(

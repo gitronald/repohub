@@ -1,6 +1,7 @@
 """Tests for the fetch flow, with the GitHub client replaced by a fake."""
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -451,6 +452,30 @@ def test_push_during_run_is_caught_next_run(config, fake):
 
     assert counts["changed"] == 2
     assert len(fake.full_calls) == 2
+
+
+def test_push_during_a_single_repo_fetch_is_caught_next_run(config, fake):
+    """`update --repo` stamps the fetch before it reads the repo, not after."""
+    fake.push_during_full = True
+    fetch_single_repo(config, "testuser/mine", verbose=False)
+    fake.push_during_full = False
+    fake.full_calls.clear()
+
+    fetch_repos(config, verbose=False)
+
+    assert "testuser/mine" in fake.full_calls
+
+
+def test_push_is_caught_when_this_clock_runs_ahead_of_githubs(config, fake):
+    """A push just after a run, stamped by a clock a minute behind, is still due."""
+    fetch_repos(config, verbose=False)
+    fake.full_calls.clear()
+    behind = datetime.now(UTC) - timedelta(minutes=1)
+    fake.listing[0][0].pushed_at = behind.isoformat()
+
+    fetch_repos(config, verbose=False)
+
+    assert fake.full_calls == ["testuser/mine"]
 
 
 def test_deletion_scoped_to_affiliations_the_listing_covered(config, fake):
