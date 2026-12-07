@@ -56,7 +56,7 @@ _GITHUB_REMOTE = re.compile(
 def get_remote_url(repo_path: Path) -> str | None:
     """The origin remote of a local repo, as the catalog writes a repo's URL.
 
-    Every form of a GitHub remote (HTTPS with or without a user, SSH as a URL
+    The usual forms of a GitHub remote (HTTPS with or without a user, SSH as a URL
     or as ``git@github.com:``, a trailing ``.git`` or ``/``) comes back as
     ``https://github.com/<owner>/<name>``, with the owner and name in the case
     the remote has them. A remote on another host loses only its ``.git``.
@@ -127,18 +127,21 @@ def get_branches(
         # refs/remotes/origin/release/2.0 -> release/2.0
         default_branch = result.stdout.strip().removeprefix("refs/remotes/origin/")
 
-    # Get all local branches with their latest commit
-    result = _git(repo_path, "branch", "--format=%(refname:short) %(objectname)")
+    # Every local branch with its latest commit. The full ref is read: git
+    # writes the short name of a branch that shares it with a tag as
+    # ``heads/<name>``. A detached HEAD is not a ref under refs/heads.
+    result = _git(
+        repo_path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"
+    )
     if result.returncode != 0:
         return []
 
     branches: list[dict[str, Any]] = []
     for line in result.stdout.strip().split("\n"):
-        # Skip empty lines and pseudo-branches like "(HEAD detached at abc123)"
-        if not line or line.startswith("("):
+        if not line:
             continue
         parts = line.split(" ", 1)
-        name = parts[0]
+        name = parts[0].removeprefix("refs/heads/")
         last_sha = parts[1] if len(parts) > 1 else None
 
         branches.append(

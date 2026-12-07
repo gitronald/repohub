@@ -747,3 +747,17 @@ def test_git_log_leaves_out_git_notes(git_repo):
         "add main script",
         "initial commit",
     ]
+
+
+@pytest.mark.parametrize("with_commits", [True, False])
+def test_branch_sharing_its_name_with_a_tag_is_counted(git_repo, with_commits):
+    """git writes such a branch's short name as heads/<name>: the full ref is read."""
+    branch = _run(git_repo, "branch", "--show-current")
+    _run(git_repo, "tag", branch, "HEAD~1")
+    sha_to_branch: dict[str, str] | None = {} if with_commits else None
+
+    branches = get_branches(git_repo, sha_to_branch=sha_to_branch)
+
+    assert [(b["name"], b["commit_count"]) for b in branches] == [(branch, 2)]
+    if sha_to_branch is not None:
+        assert set(sha_to_branch.values()) == {branch}
