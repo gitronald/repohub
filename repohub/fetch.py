@@ -40,10 +40,12 @@ def format_fetch_summary(counts: dict[str, int]) -> str:
 def needs_full_fetch(pushed_at: str | None, fetched_at: str | None) -> bool:
     """Decide whether a repo's expensive data must be fetched again.
 
-    A repo never fetched needs it. One with nothing pushed since its last
-    full fetch does not. Timestamps are ISO 8601; a naive one is read as UTC.
+    A repo never fetched needs it, and so does one whose every full fetch has
+    failed (``RETRY_STAMP``), pushed to or not. One with nothing pushed since
+    its last full fetch does not. Timestamps are ISO 8601; a naive one is read
+    as UTC.
     """
-    if fetched_at is None:
+    if fetched_at is None or fetched_at == RETRY_STAMP:
         return True
     if pushed_at is None:
         return False

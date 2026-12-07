@@ -37,6 +37,8 @@ from repohub.fetch import (
         ("2026-01-02T00:00:00+00:00", "2026-01-01T00:00:00+00:00", True),
         ("2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00", False),
         ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00+00:00", False),
+        # A repo never fetched in full is due, pushed to or not.
+        (None, RETRY_STAMP, True),
         # A naive stamp is read as UTC.
         ("2026-01-02T00:00:00", "2026-01-01T00:00:00+00:00", True),
     ],
@@ -51,7 +53,7 @@ class FakeRepo:
 
     owner_login: str
     name: str
-    pushed_at: str
+    pushed_at: str | None
 
     @property
     def full_name(self) -> str:
@@ -401,6 +403,21 @@ def test_failed_full_fetch_is_retried_next_run(config, fake):
     counts = fetch_repos(config, verbose=False)
     assert counts["failed"] == 0
     assert fake.full_calls == ["testuser/mine"]
+
+
+def test_failed_full_fetch_of_a_repo_never_pushed_to_is_retried(config, fake):
+    """An empty new repo has no push to compare: its failed fetch is still due."""
+    fake.listing.append((FakeRepo("testuser", "empty", None), "owner"))
+    fake.fail_full.add("testuser/empty")
+    fetch_repos(config, verbose=False)
+    fake.fail_full.clear()
+    fake.full_calls.clear()
+
+    counts = fetch_repos(config, verbose=False)
+
+    assert fake.full_calls == ["testuser/empty"]
+    assert counts["changed"] == 1
+    assert _rows(config)["empty"]["fetched_at"] != RETRY_STAMP
 
 
 def test_failed_stats_keeps_previous_fetched_at(config, fake):
