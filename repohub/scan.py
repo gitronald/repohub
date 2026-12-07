@@ -10,7 +10,7 @@ from .db import (
     get_connection,
     is_owned,
     upsert_branch,
-    upsert_commit,
+    upsert_commits,
 )
 from .progress import Progress
 
@@ -41,9 +41,7 @@ def get_remote_url(repo_path: Path) -> str | None:
     # Normalize SSH URLs to HTTPS
     if url.startswith("git@github.com:"):
         url = url.replace("git@github.com:", "https://github.com/")
-    if url.endswith(".git"):
-        url = url[:-4]
-    return url
+    return url.removesuffix(".git")
 
 
 def get_git_log(repo_path: Path) -> list[dict[str, Any]]:
@@ -78,8 +76,16 @@ def get_git_log(repo_path: Path) -> list[dict[str, Any]]:
     return commits
 
 
-def get_branches(repo_path: Path) -> list[dict[str, Any]]:
-    """Extract branch data from a local repo."""
+def get_branches(
+    repo_path: Path, *, sha_to_branch: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """Extract branch data from a local repo.
+
+    If requested, map each commit SHA to a local branch that holds it.
+    The default branch is assigned last, so every commit it holds is labelled
+    with it, and only commits it lacks keep another branch's name. A commit on
+    several of those takes the last by name.
+    """
     # Get default branch
     result = _git(repo_path, "symbolic-ref", "refs/remotes/origin/HEAD")
     default_branch = None
@@ -92,7 +98,7 @@ def get_branches(repo_path: Path) -> list[dict[str, Any]]:
     if result.returncode != 0:
         return []
 
-    branches = []
+    branches: list[dict[str, Any]] = []
     for line in result.stdout.strip().split("\n"):
         # Skip empty lines and pseudo-branches like "(HEAD detached at abc123)"
         if not line or line.startswith("("):
@@ -101,20 +107,24 @@ def get_branches(repo_path: Path) -> list[dict[str, Any]]:
         name = parts[0]
         last_sha = parts[1] if len(parts) > 1 else None
 
-        # Count commits on this branch
-        count_result = _git(repo_path, "rev-list", "--count", name)
-        commit_count = (
-            int(count_result.stdout.strip()) if count_result.returncode == 0 else 0
-        )
-
         branches.append(
             {
                 "name": name,
                 "is_default": 1 if name == default_branch else 0,
                 "last_commit_sha": last_sha,
-                "commit_count": commit_count,
             }
         )
+    for branch in sorted(branches, key=lambda branch: branch["is_default"]):
+        name = branch["name"]
+        # Count commits on this branch
+        if sha_to_branch is None:
+            count = _git(repo_path, "rev-list", "--count", name)
+            branch["commit_count"] = int(count.stdout) if count.returncode == 0 else 0
+        else:
+            shas = get_branch_commits(repo_path, name)
+            branch["commit_count"] = len(shas)
+            for sha in shas:
+                sha_to_branch[sha] = name
     return branches
 
 
@@ -123,28 +133,7 @@ def get_branch_commits(repo_path: Path, branch_name: str) -> set[str]:
     result = _git(repo_path, "rev-list", branch_name)
     if result.returncode != 0:
         return set()
-    return set(result.stdout.strip().split("\n"))
-
-
-def build_sha_branch_map(
-    repo_path: Path, branches: list[dict[str, Any]]
-) -> dict[str, str]:
-    """Map each commit SHA to a local branch that holds it.
-
-    The default branch is assigned last, so every commit it holds is labelled
-    with it, and only commits it lacks keep another branch's name. A commit on
-    several of those takes the last by name.
-    """
-    sha_to_branch: dict[str, str] = {}
-    default_branches = [b for b in branches if b["is_default"]]
-    other_branches = [b for b in branches if not b["is_default"]]
-
-    for branch in other_branches + default_branches:
-        shas = get_branch_commits(repo_path, branch["name"])
-        for sha in shas:
-            sha_to_branch[sha] = branch["name"]
-
-    return sha_to_branch
+    return set(result.stdout.splitlines())
 
 
 def get_local_status(repo_path: Path) -> dict[str, Any]:
@@ -235,15 +224,18 @@ def scan_repo(
     from the clone leaves the database too. ``with_commits=False`` records the
     branches only, reading no commit history.
     """
-    branches = get_branches(repo_path)
+    sha_to_branch: dict[str, str] = {}
+    branches = get_branches(
+        repo_path, sha_to_branch=sha_to_branch if with_commits else None
+    )
     commits = get_git_log(repo_path) if with_commits else []
-    sha_to_branch = build_sha_branch_map(repo_path, branches) if with_commits else {}
 
     with get_connection(db_path) as conn:
         for commit in commits:
             commit["repo_url"] = repo_url
             commit["branch"] = sha_to_branch.get(commit["sha"])
-            upsert_commit(conn, commit)
+        if commits:
+            upsert_commits(conn, commits)
 
         delete_branches(conn, repo_url)
         for branch in branches:
@@ -263,10 +255,11 @@ def scan_local(db_path: Path, repos_dir: Path, verbose: bool = False) -> dict[st
     held for them are deleted, whether or not they are cloned here.
     """
     with get_connection(db_path) as conn:
-        rows = conn.execute("SELECT url, affiliation FROM repositories").fetchall()
+        affiliation_by_url = dict(
+            conn.execute("SELECT url, affiliation FROM repositories")
+        )
         delete_unowned_commits(conn)
         conn.commit()
-    affiliation_by_url = {row["url"]: row["affiliation"] for row in rows}
 
     local_repos = find_local_repos(repos_dir)
     stats = {"scanned": 0, "skipped": 0, "total_commits": 0, "total_branches": 0}

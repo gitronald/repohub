@@ -4,7 +4,7 @@ import csv
 from pathlib import Path
 
 from .config import Config
-from .db import get_all_repositories, get_connection, is_owned
+from .db import get_all_repositories, get_connection
 
 CSV_COLUMNS = [
     "name",
@@ -46,10 +46,7 @@ def export_csv(
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with get_connection(config.db_path) as conn:
-        repos = get_all_repositories(conn)
-
-    if not include_affiliated:
-        repos = [r for r in repos if is_owned(r["affiliation"])]
+        repos = get_all_repositories(conn, owned_only=not include_affiliated)
 
     with open(output, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=CSV_COLUMNS)

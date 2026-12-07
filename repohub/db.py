@@ -95,6 +95,8 @@ def get_connection(db_path: Path) -> Iterator[sqlite3.Connection]:
 AFFILIATIONS = ("owner", "organization_member", "collaborator")
 """How the configured account relates to a repository, in precedence order."""
 
+_OWNED = "affiliation = 'owner'"
+
 
 def owned_repo_urls(schema: str | None = None) -> str:
     """The ownership rule of ``is_owned``, as a subquery.
@@ -102,7 +104,7 @@ def owned_repo_urls(schema: str | None = None) -> str:
     ``schema`` names the attached database whose catalog is read.
     """
     table = f"{schema}.repositories" if schema else "repositories"
-    return f"SELECT url FROM {table} WHERE affiliation = 'owner'"
+    return f"SELECT url FROM {table} WHERE {_OWNED}"
 
 
 def is_owned(affiliation: str) -> bool:
@@ -152,12 +154,7 @@ LISTING_FIELDS = (
 
 def upsert_repository(conn: sqlite3.Connection, repo: dict[str, Any]) -> None:
     """Insert or update a repository record."""
-    _upsert_repository(
-        conn,
-        repo,
-        LISTING_FIELDS
-        + ("subscribers_count", "commit_count", "last_commit", "fetched_at"),
-    )
+    conn.execute(_FULL_UPSERT, {"affiliation": "owner", **repo})
 
 
 def upsert_repository_light(conn: sqlite3.Connection, repo: dict[str, Any]) -> None:
@@ -169,37 +166,36 @@ def upsert_repository_light(conn: sqlite3.Connection, repo: dict[str, Any]) -> N
     ``languages``, and ``fetched_at`` are preserved, so ``fetched_at`` keeps
     meaning "when this repo was last fetched in full".
     """
-    _upsert_repository(conn, repo, LISTING_FIELDS)
+    conn.execute(_LIGHT_UPSERT, {"affiliation": "owner", **repo})
 
 
-def _upsert_repository(
-    conn: sqlite3.Connection, repo: dict[str, Any], fields: tuple[str, ...]
-) -> None:
-    """Upsert ``repo``, updating only ``fields`` on conflict.
+def _upsert_sql(fields: tuple[str, ...]) -> str:
+    """Repository upsert statement updating only ``fields`` on conflict.
 
     ``fetched_at`` is always inserted; on conflict it changes only when it is
     one of ``fields``.
     """
-    repo = {"affiliation": "owner", **repo}
     columns = ("url",) + fields
     if "fetched_at" not in fields:
         columns += ("fetched_at",)
     assignments = ",\n            ".join(f"{f} = excluded.{f}" for f in fields)
-    conn.execute(
-        f"""
+    return f"""
         INSERT INTO repositories ({", ".join(columns)})
         VALUES ({", ".join(f":{f}" for f in columns)})
         ON CONFLICT(url) DO UPDATE SET
             {assignments}
-        """,
-        repo,
-    )
+        """
+
+
+_LIGHT_UPSERT = _upsert_sql(LISTING_FIELDS)
+_FULL_UPSERT = _upsert_sql(
+    LISTING_FIELDS + ("subscribers_count", "commit_count", "last_commit", "fetched_at")
+)
 
 
 def get_fetched_at(conn: sqlite3.Connection) -> dict[str, str]:
     """Map every stored repository URL to its ``fetched_at``."""
-    rows = conn.execute("SELECT url, fetched_at FROM repositories").fetchall()
-    return {row["url"]: row["fetched_at"] for row in rows}
+    return dict(conn.execute("SELECT url, fetched_at FROM repositories"))
 
 
 def get_stat_gaps(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -281,17 +277,22 @@ def upsert_readme(conn: sqlite3.Connection, repo_url: str, content: str | None) 
     )
 
 
-def get_all_repositories(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Get all repositories."""
-    return conn.execute("SELECT * FROM repositories ORDER BY name").fetchall()
+def get_all_repositories(
+    conn: sqlite3.Connection, *, owned_only: bool = False
+) -> list[sqlite3.Row]:
+    """Get all repositories by name, optionally limited to owned repos."""
+    where = f"WHERE {_OWNED}" if owned_only else ""
+    return conn.execute(f"SELECT * FROM repositories {where} ORDER BY name").fetchall()
 
 
 def get_summary_stats(conn: sqlite3.Connection) -> dict[str, int]:
     """How many repos and READMEs the catalog holds, for ``repohub stats``."""
-    repos = conn.execute("SELECT COUNT(*) FROM repositories").fetchone()[0]
-    readmes = conn.execute(
-        "SELECT COUNT(*) FROM readmes WHERE content IS NOT NULL"
-    ).fetchone()[0]
+    repos, readmes = conn.execute(
+        """
+        SELECT (SELECT COUNT(*) FROM repositories),
+               (SELECT COUNT(*) FROM readmes WHERE content IS NOT NULL)
+        """
+    ).fetchone()
     return {"repositories": repos, "readmes": readmes}
 
 
@@ -314,7 +315,12 @@ def get_language_breakdown(
 
 def upsert_commit(conn: sqlite3.Connection, commit: dict[str, Any]) -> None:
     """Insert or update a commit record."""
-    conn.execute(
+    upsert_commits(conn, (commit,))
+
+
+def upsert_commits(conn: sqlite3.Connection, commits: Iterable[dict[str, Any]]) -> None:
+    """Insert or update commit records in one batch."""
+    conn.executemany(
         """
         INSERT INTO commits (
             repo_url, sha, branch, author_name, author_email, committed_at, message
@@ -330,7 +336,7 @@ def upsert_commit(conn: sqlite3.Connection, commit: dict[str, Any]) -> None:
             committed_at = excluded.committed_at,
             message = excluded.message
         """,
-        commit,
+        commits,
     )
 
 
