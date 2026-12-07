@@ -61,6 +61,30 @@ RETRY_STAMP = "1970-01-01T00:00:00+00:00"
 """A ``fetched_at`` older than any push, so the next run fetches in full."""
 
 
+def _store_commit_stats(
+    client: GitHubClient, conn: sqlite3.Connection, repo: Repository, url: str
+) -> str:
+    stats = client.get_commit_stats(repo)
+    update_commit_stats(conn, url, stats["first_commit"], stats["unique_committers"])
+    return "ok"
+
+
+def _store_readme(
+    client: GitHubClient, conn: sqlite3.Connection, repo: Repository, url: str
+) -> str:
+    content = client.get_readme_content(repo)
+    upsert_readme(conn, url, content)
+    return "ok" if content else "none"
+
+
+def _store_languages(
+    client: GitHubClient, conn: sqlite3.Connection, repo: Repository, url: str
+) -> str:
+    languages = client.get_languages(repo)
+    update_languages(conn, url, languages)
+    return "ok" if languages else "none"
+
+
 def _fetch_details(
     client: GitHubClient,
     conn: sqlite3.Connection,
@@ -76,27 +100,17 @@ def _fetch_details(
     caller can report them and leave the repo due for a retry.
     """
     errors: list[str] = []
-    if not skip_stats:
+    for skip, label, action in (
+        (skip_stats, "stats", _store_commit_stats),
+        (skip_readmes, "readme", _store_readme),
+        (skip_languages, "languages", _store_languages),
+    ):
+        if skip:
+            continue
         try:
-            stats = client.get_commit_stats(repo)
-            update_commit_stats(
-                conn, url, stats["first_commit"], stats["unique_committers"]
-            )
+            action(client, conn, repo, url)
         except Exception as e:
-            errors.append(f"stats error: {e}")
-
-    if not skip_readmes:
-        try:
-            content = client.get_readme_content(repo)
-            upsert_readme(conn, url, content)
-        except Exception as e:
-            errors.append(f"readme error: {e}")
-
-    if not skip_languages:
-        try:
-            update_languages(conn, url, client.get_languages(repo))
-        except Exception as e:
-            errors.append(f"languages error: {e}")
+            errors.append(f"{label} error: {e}")
     return errors
 
 
@@ -270,30 +284,14 @@ def fetch_single_repo(
 
 def fetch_commit_stats(config: Config, verbose: bool = True) -> int:
     """Fetch commit statistics for all repositories."""
-
-    def fetch(
-        client: GitHubClient, conn: sqlite3.Connection, repo: Repository, url: str
-    ) -> str:
-        stats = client.get_commit_stats(repo)
-        update_commit_stats(
-            conn, url, stats["first_commit"], stats["unique_committers"]
-        )
-        return "ok"
-
-    return _fetch_each_repo(config, verbose, fetch)
+    tried, _ = _fetch_each_repo(config, verbose, _store_commit_stats)
+    return tried
 
 
 def fetch_readmes(config: Config, verbose: bool = True) -> int:
     """Fetch README content for all repositories."""
-
-    def fetch(
-        client: GitHubClient, conn: sqlite3.Connection, repo: Repository, url: str
-    ) -> str:
-        content = client.get_readme_content(repo)
-        upsert_readme(conn, url, content)
-        return "ok" if content else "none"
-
-    return _fetch_each_repo(config, verbose, fetch)
+    tried, _ = _fetch_each_repo(config, verbose, _store_readme)
+    return tried
 
 
 def fetch_languages(config: Config, verbose: bool = True) -> int:
@@ -301,20 +299,9 @@ def fetch_languages(config: Config, verbose: bool = True) -> int:
 
     Returns how many repos were filled, which leaves out those that failed.
     """
-    filled = 0
-
-    def fetch(
-        client: GitHubClient, conn: sqlite3.Connection, repo: Repository, url: str
-    ) -> str:
-        nonlocal filled
-        languages = client.get_languages(repo)
-        update_languages(conn, url, languages)
-        filled += 1
-        return "ok" if languages else "none"
-
     # Lazy: the languages call is the only request per repo, and it raises on a
     # repo that is gone, which the loop reports as an error.
-    _fetch_each_repo(config, verbose, fetch, lazy=True)
+    _, filled = _fetch_each_repo(config, verbose, _store_languages, lazy=True)
     return filled
 
 
@@ -324,14 +311,15 @@ def _fetch_each_repo(
     action: Callable[[GitHubClient, sqlite3.Connection, Repository, str], str],
     *,
     lazy: bool = False,
-) -> int:
-    """Run ``action`` on every stored repository and return how many were tried.
+) -> tuple[int, int]:
+    """Run ``action`` on every stored repository and return counts tried and filled.
 
     ``action`` returns the progress status; an exception it raises is reported
     for that repo and the loop continues. ``lazy`` hands ``action`` a repo looked
     up without a request (see ``GitHubClient.get_repo``).
     """
     client = GitHubClient()
+    filled = 0
 
     with get_connection(config.db_path) as conn:
         repos = get_all_repositories(conn)
@@ -342,13 +330,15 @@ def _fetch_each_repo(
 
                 try:
                     repo = client.get_repo(full_name, lazy=lazy)
-                    progress.finish(action(client, conn, repo, row["url"]))
+                    status = action(client, conn, repo, row["url"])
+                    filled += 1
+                    progress.finish(status)
                 except Exception as e:
                     progress.finish(f"error: {e}", notable=True)
 
         conn.commit()
 
-    return len(repos)
+    return len(repos), filled
 
 
 def refresh(
