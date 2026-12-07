@@ -553,6 +553,27 @@ def test_fetch_commit_stats_error_skips_only_that_repo(config, fake, capsys):
     assert "error: 502" in capsys.readouterr().out
 
 
+def test_interrupted_fetch_of_one_kind_keeps_the_repos_already_done(config, fake):
+    """Each repo is committed as it finishes, as in a full fetch."""
+
+    class Stop(BaseException):
+        pass
+
+    def stop(repo):
+        if repo.full_name == "someorg/theirs":
+            raise Stop
+        return original(repo)
+
+    fetch_repos(config, verbose=False, skip_stats=True)
+    original = fake.get_commit_stats
+    fake.get_commit_stats = stop
+
+    with pytest.raises(Stop):
+        fetch_commit_stats(config, verbose=False)
+
+    assert _rows(config)["mine"]["unique_committers"] == 2
+
+
 def test_fetch_readmes_stores_every_readme(config, fake):
     fetch_repos(config, verbose=False, skip_readmes=True)
     assert _readmes(config) == {}

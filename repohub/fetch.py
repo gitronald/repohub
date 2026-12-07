@@ -325,8 +325,9 @@ def _fetch_each_repo(
     """Run ``action`` on every stored repository and return counts tried and filled.
 
     ``action`` returns the progress status; an exception it raises is reported
-    for that repo and the loop continues. ``lazy`` hands ``action`` a repo looked
-    up without a request (see ``GitHubClient.get_repo``).
+    for that repo and the loop continues. Each repo is committed as it finishes,
+    so an interrupted run keeps the repos already done. ``lazy`` hands ``action``
+    a repo looked up without a request (see ``GitHubClient.get_repo``).
     """
     client = GitHubClient()
     filled = 0
@@ -341,12 +342,11 @@ def _fetch_each_repo(
                 try:
                     repo = client.get_repo(full_name, lazy=lazy)
                     status = action(client, conn, repo, row["url"])
+                    conn.commit()
                     filled += 1
                     progress.finish(status)
                 except Exception as e:
                     progress.finish(f"error: {e}", notable=True)
-
-        conn.commit()
 
     return len(repos), filled
 
