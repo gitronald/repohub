@@ -263,8 +263,17 @@ def set_fetched_at(conn: sqlite3.Connection, url: str, fetched_at: str) -> None:
     )
 
 
+def _without_nul(text: str | None) -> str | None:
+    """``text`` with its NUL characters removed.
+
+    SQLite stores a NUL, but its ``quote()`` stops at the first one, so a dump
+    would cut the value short there.
+    """
+    return text.replace("\x00", "") if text else text
+
+
 def upsert_readme(conn: sqlite3.Connection, repo_url: str, content: str | None) -> None:
-    """Insert or update a readme record."""
+    """Insert or update a readme record. NUL characters are left out."""
     conn.execute(
         """
         INSERT INTO readmes (repo_url, content, fetched_at)
@@ -273,7 +282,7 @@ def upsert_readme(conn: sqlite3.Connection, repo_url: str, content: str | None) 
             content = excluded.content,
             fetched_at = excluded.fetched_at
         """,
-        (repo_url, content, now_iso()),
+        (repo_url, _without_nul(content), now_iso()),
     )
 
 
@@ -319,7 +328,19 @@ def upsert_commit(conn: sqlite3.Connection, commit: dict[str, Any]) -> None:
 
 
 def upsert_commits(conn: sqlite3.Connection, commits: Iterable[dict[str, Any]]) -> None:
-    """Insert or update commit records in one batch."""
+    """Insert or update commit records in one batch.
+
+    NUL characters are left out of the author and the message.
+    """
+    cleaned = (
+        {
+            **commit,
+            "author_name": _without_nul(commit["author_name"]),
+            "author_email": _without_nul(commit["author_email"]),
+            "message": _without_nul(commit["message"]),
+        }
+        for commit in commits
+    )
     conn.executemany(
         """
         INSERT INTO commits (
@@ -336,7 +357,7 @@ def upsert_commits(conn: sqlite3.Connection, commits: Iterable[dict[str, Any]]) 
             committed_at = excluded.committed_at,
             message = excluded.message
         """,
-        commits,
+        cleaned,
     )
 
 

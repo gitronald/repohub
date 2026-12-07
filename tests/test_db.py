@@ -465,3 +465,30 @@ def test_upsert_branch(db_path, sample_repo):
         ).fetchone()
         assert row["is_default"] == 1
         assert row["commit_count"] == 50
+
+
+def test_nul_characters_are_stripped_from_stored_text(db_path, sample_repo):
+    """SQLite's quote() stops at a NUL, so a dump would cut the text there."""
+    with get_connection(db_path) as conn:
+        upsert_repository(conn, sample_repo)
+        upsert_readme(conn, sample_repo["url"], "before\x00after")
+        upsert_commit(
+            conn,
+            {
+                "repo_url": sample_repo["url"],
+                "sha": "abc123",
+                "branch": "main",
+                "author_name": "Jane\x00 Doe",
+                "author_email": "jane\x00@example.com",
+                "committed_at": "2024-06-01T00:00:00Z",
+                "message": "first\x00 line",
+            },
+        )
+
+        readme = conn.execute("SELECT quote(content) FROM readmes").fetchone()[0]
+        commit = conn.execute(
+            "SELECT author_name, author_email, message FROM commits"
+        ).fetchone()
+
+    assert readme == "'beforeafter'"
+    assert tuple(commit) == ("Jane Doe", "jane@example.com", "first line")
