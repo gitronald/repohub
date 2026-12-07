@@ -125,7 +125,7 @@ def get_branches(
         name = branch["name"]
         # Count commits on this branch
         if sha_to_branch is None:
-            count = _git(repo_path, "rev-list", "--count", name)
+            count = _git(repo_path, "rev-list", "--count", _branch_ref(name), "--")
             branch["commit_count"] = int(count.stdout) if count.returncode == 0 else 0
         else:
             shas = get_branch_commits(repo_path, name)
@@ -135,9 +135,14 @@ def get_branches(
     return branches
 
 
+def _branch_ref(name: str) -> str:
+    """A local branch's full ref, which git cannot take for a tag or a path."""
+    return f"refs/heads/{name}"
+
+
 def get_branch_commits(repo_path: Path, branch_name: str) -> set[str]:
     """Get all commit SHAs reachable from a branch."""
-    result = _git(repo_path, "rev-list", branch_name)
+    result = _git(repo_path, "rev-list", _branch_ref(branch_name), "--")
     if result.returncode != 0:
         return set()
     return set(result.stdout.splitlines())

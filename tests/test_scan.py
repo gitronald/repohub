@@ -648,3 +648,17 @@ def test_git_log_reads_a_commit_that_is_not_utf8(git_repo):
 
     assert newest["sha"] == sha
     assert newest["message"] == "caf� au lait"
+
+
+@pytest.mark.parametrize("with_commits", [True, False])
+def test_branch_named_like_a_file_is_counted(git_repo, with_commits):
+    """A branch sharing its name with a path is still read as a branch."""
+    _run(git_repo, "branch", "main.py")
+    sha_to_branch: dict[str, str] | None = {} if with_commits else None
+
+    branches = get_branches(git_repo, sha_to_branch=sha_to_branch)
+
+    counts = {branch["name"]: branch["commit_count"] for branch in branches}
+    assert counts["main.py"] == 2
+    if sha_to_branch is not None:
+        assert len(sha_to_branch) == 2
