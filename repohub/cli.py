@@ -76,12 +76,14 @@ REPOS_DIR_OPTION = typer.Option(
 )
 
 
-def _require_db(config: Config) -> None:
+def _require_db() -> Config:
     """Exit with a hint when the database has not been created yet."""
+    config = get_config()
     if not config.db_path.exists():
         print(f"Database not found at {config.db_path}")
         print("Run 'repohub update' first, or 'repohub load' beside a repos.sql.")
         raise typer.Exit(1)
+    return config
 
 
 def _describe_account(config: Config) -> str:
@@ -194,8 +196,7 @@ app.add_typer(fetch_app, name="fetch")
 @fetch_app.command("stats")
 def fetch_stats(quiet: bool = QUIET_OPTION):
     """Fetch commit statistics for all repositories."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
 
     fetch_commit_stats(config, verbose=not quiet)
     print("Done.")
@@ -204,8 +205,7 @@ def fetch_stats(quiet: bool = QUIET_OPTION):
 @fetch_app.command("readme")
 def fetch_readme(quiet: bool = QUIET_OPTION):
     """Fetch README content for all repositories."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
 
     fetch_readmes(config, verbose=not quiet)
     print("Done.")
@@ -214,8 +214,7 @@ def fetch_readme(quiet: bool = QUIET_OPTION):
 @fetch_app.command("languages")
 def fetch_languages_command(quiet: bool = QUIET_OPTION):
     """Fetch the language breakdown (bytes per language) for all repositories."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
 
     filled = fetch_languages(config, verbose=not quiet)
     print(f"Stored languages for {filled} repos.")
@@ -234,8 +233,7 @@ def export(
     ),
 ):
     """Export repository data to CSV (owned repos only unless --all)."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
     path = export_csv(config, output, include_affiliated=include_all)
     print(f"Exported to {path}")
 
@@ -280,8 +278,7 @@ def init():
 @app.command()
 def stats():
     """Count repos and READMEs, and list top languages and missing commit stats."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
 
     with get_connection(config.db_path) as conn:
         totals = get_summary_stats(conn)
@@ -310,8 +307,7 @@ def dump(quiet: bool = SILENT_OPTION):
     """Write repos.sql, a text dump of repos.db with commits of owned repos only."""
     from .dump import dump_path, write_dump
 
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
     write_dump(config.db_path)
     if not quiet:
         print(f"Wrote {dump_path(config.db_path)}")
@@ -355,8 +351,7 @@ def local_scan(
     """Scan the local clones for commit and branch data."""
     from .scan import scan_local as do_scan
 
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
     repos_dir = repos_dir or config.repos_dir
 
     verbose = not quiet
@@ -467,8 +462,7 @@ def topics_set(
 @topics_app.command("export")
 def topics_export(file: Path | None = TOPICS_FILE_ARGUMENT):
     """Export the topics of the account's own repos to CSV for bulk editing."""
-    config = get_config()
-    _require_db(config)
+    config = _require_db()
     print(f"Exported to {export_topics(config, file)}")
 
 
