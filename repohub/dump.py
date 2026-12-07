@@ -197,6 +197,19 @@ def _fill_branches(conn: sqlite3.Connection, source: str, target: str) -> int:
     return cursor.rowcount
 
 
+def _copy_database(source: Path, target: Path) -> None:
+    """Replace ``target``'s contents with ``source``'s, through SQLite's backup.
+
+    The copy takes SQLite's lock on ``target`` and waits for a writer to finish,
+    and the file stays the one other processes have open. Renaming ``source``
+    over it would not: a process that had it open would go on writing to the
+    file renamed away. The copy is one transaction on ``target``, so one cut
+    short is rolled back when the database is next opened.
+    """
+    with get_connection(source) as built, get_connection(target) as live:
+        built.backup(live)
+
+
 def _outcome(line: str, *notes: tuple[int, str]) -> str:
     """``line``, followed by each note whose count is not zero."""
     return "; ".join([line, *(note.format(count) for count, note in notes if count)])
@@ -205,8 +218,9 @@ def _outcome(line: str, *notes: tuple[int, str]) -> str:
 def load_dump(db_path: Path, *, dump_only: bool = False) -> str:
     """Rebuild the database from its dump. Returns a line saying what happened.
 
-    The new database is built beside the old one and renamed over it, so a reader
-    never sees it half built. A database that was built from this dump, or holds a
+    The new database is built beside the old one and copied over it in one
+    transaction, so a reader never sees it half built. A database that was built
+    from this dump, or holds a
     later fetch than the dump does, stays as it is unless ``dump_only`` is set: a host
     may have refreshed on its own since the dump was written.
 
@@ -253,7 +267,7 @@ def load_dump(db_path: Path, *, dump_only: bool = False) -> str:
                     kept_branches = _fill_branches(conn, "old", "main")
             _record_hash(conn, digest)
             conn.commit()
-        os.replace(temp, db_path)
+        _copy_database(temp, db_path)
     finally:
         temp.unlink(missing_ok=True)
     return _outcome(

@@ -393,3 +393,30 @@ def test_dump_leaves_out_rows_of_repos_the_catalog_no_longer_lists(db_path):
         conn.commit()
 
     assert "testuser/gone" not in write_dump(db_path).read_text()
+
+
+def test_rebuild_keeps_the_file_another_process_has_open(db_path, tmp_path):
+    """A process that opened the database before a load still writes to it after.
+
+    Renaming a new file over the old one would leave that process writing to
+    the file renamed away, where no later reader looks.
+    """
+    target = _copy_dump(db_path, tmp_path)
+    init_db(target)
+    with get_connection(target) as other:
+        other.execute("SELECT count(*) FROM repositories").fetchone()
+
+        assert load_dump(target) == "rebuilt from the dump"
+
+        other.execute(
+            "UPDATE repositories SET description = 'written after the load'"
+            " WHERE url = ?",
+            (OWNED,),
+        )
+        other.commit()
+
+    with get_connection(target) as conn:
+        row = conn.execute(
+            "SELECT description FROM repositories WHERE url = ?", (OWNED,)
+        ).fetchone()
+    assert row["description"] == "written after the load"
