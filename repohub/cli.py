@@ -86,6 +86,18 @@ def _require_db() -> Config:
     return config
 
 
+def _resolve_repos_dir(config: Config, repos_dir: Path | None) -> Path:
+    """The directory of local clones, exiting when it is not a directory.
+
+    A mistyped path would otherwise read as a directory holding no clones.
+    """
+    repos_dir = repos_dir or config.repos_dir
+    if not repos_dir.is_dir():
+        print(f"Not a directory: {repos_dir}", file=sys.stderr)
+        raise typer.Exit(1)
+    return repos_dir
+
+
 def _describe_account(config: Config) -> str:
     """The account and the layer that names it, without asking the API."""
     try:
@@ -260,7 +272,7 @@ def refresh(
     config = get_config()
     do_refresh(
         config,
-        repos_dir or config.repos_dir,
+        _resolve_repos_dir(config, repos_dir),
         verbose=not quiet,
         owner_only=owner_only,
         force=force,
@@ -352,7 +364,7 @@ def local_scan(
     from .scan import scan_local as do_scan
 
     config = _require_db()
-    repos_dir = repos_dir or config.repos_dir
+    repos_dir = _resolve_repos_dir(config, repos_dir)
 
     verbose = not quiet
     if verbose:
@@ -377,10 +389,7 @@ def local_status_command(
     """
     from .scan import local_status
 
-    repos_dir = repos_dir or get_config().repos_dir
-    if not repos_dir.is_dir():
-        print(f"Not a directory: {repos_dir}", file=sys.stderr)
-        raise typer.Exit(1)
+    repos_dir = _resolve_repos_dir(get_config(), repos_dir)
 
     entries = local_status(repos_dir, include_clean=show_all)
     for entry in entries:

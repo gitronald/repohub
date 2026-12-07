@@ -709,3 +709,31 @@ def test_scan_local_matches_a_clone_whatever_the_case_of_its_remote(
     with get_connection(db_path) as conn:
         urls = {row[0] for row in conn.execute("SELECT repo_url FROM commits")}
     assert urls == {sample_repo["url"]}
+
+
+def test_scan_command_refuses_a_missing_directory(tmp_path, db_path, monkeypatch):
+    """A mistyped --repos-dir is an error, not a scan of no repos."""
+    monkeypatch.setenv("REPOHUB_DATA_DIR", str(tmp_path))
+    db_path.rename(tmp_path / "repos.db")
+
+    result = CliRunner().invoke(
+        app, ["local", "scan", "--repos-dir", str(tmp_path / "nowhere")]
+    )
+
+    assert result.exit_code == 1
+    assert "Not a directory" in result.output
+    assert "Scanned" not in result.output
+
+
+def test_refresh_command_refuses_a_missing_directory(tmp_path, monkeypatch):
+    """Checked before anything is fetched, so the run does no work to throw away."""
+    monkeypatch.setenv("REPOHUB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GITHUB_USER", "testuser")
+
+    result = CliRunner().invoke(
+        app, ["refresh", "--repos-dir", str(tmp_path / "nowhere")]
+    )
+
+    assert result.exit_code == 1
+    assert "Not a directory" in result.output
+    assert not (tmp_path / "repos.db").exists()
