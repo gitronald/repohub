@@ -72,7 +72,9 @@ Checked against git on 2026-12-07, in a throwaway repo:
    note removed from a clone stays in the catalog. Replacing a repo's rows on
    each scan, as `branches` does, would be wrong here: notes are not shared
    between clones by default, so a host that scans a clone without them would
-   wipe the notes another host collected. See open question 1.
+   wipe the notes another host collected. The README's notes section says
+   so in plain words: removing a note from a clone does not remove it from
+   the catalog (settled, question 1).
 5. **A load takes the union**, as it does for commits: whichever side is kept
    takes the other's notes it lacks, for owned repos in its catalog. Where
    both sides hold a note for the same key, the kept side's row stays.
@@ -84,8 +86,12 @@ Checked against git on 2026-12-07, in a throwaway repo:
 7. **No migration code.** `init_db` creates any table a database lacks, so an
    existing `repos.db` gains an empty `notes` table on its next command, and a
    load of an older dump builds one too.
-8. **The CSV export is unchanged.** It is one row per repo. See open
-   question 2.
+8. **The CSV export gains one column, `notes_count`,** written last so the
+   existing columns keep their positions. It is the number of notes the
+   catalog holds for the repo, and it is empty for a repo whose notes have
+   not been collected, as `languages` is empty until fetched: `0` means
+   "collected, and there are none", empty means "not collected" (settled,
+   question 2). How the export tells the two apart is open question 4.
 9. **Text is stored as the other text is**: decoded as UTF-8 with
    replacements, NUL characters left out, and otherwise byte for byte, with no
    trimming of the trailing newline git adds.
@@ -121,11 +127,16 @@ The README's `load` section and the changelog say this.
   and "kept {} local notes".
 - `cli.py`: `local scan` prints the notes total; `stats` prints the number of
   notes. No new command and no new option.
-- `README.md`: a `notes` table section under Tables, the Files entry for
+- `export.py`: the `notes_count` column of decision 8, counted in one grouped
+  query, not one query per repo.
+- `README.md`: a `notes` table section under Tables, which states that a
+  note removed from a clone stays in the catalog; the `export` section, for
+  the new column and what an empty value means; the Files entry for
   `repos.sql`, `local scan`, `load`, and a short paragraph on sharing notes
   between clones (`git push origin 'refs/notes/*'` and a fetch refspec),
   since that is what decides whether a second host sees them.
-- `CHANGELOG.md`: an Added entry, and the dump format change under Changed.
+- `CHANGELOG.md`: an Added entry, and the dump format change and the new CSV
+  column under Changed.
 
 ### Tests
 
@@ -146,13 +157,15 @@ Each against a git repo made in a temporary directory, as the scan tests are.
 - Load: the kept database takes the dump's notes; a rebuild keeps local
   notes; `--dump-only` keeps none; a dump without the table loads.
 - A database made before this change gains the table on `init_db`.
+- The CSV's `notes_count`: the count for a repo with notes, `0` for one
+  collected with none, empty for one not collected, and last in the header.
 
 ### Order
 
 1. `db.py`: schema, upsert, delete, with their tests.
 2. `scan.py`: `get_notes`, then `scan_repo` and `scan_local`.
 3. `dump.py`: dump, then the union on load.
-4. `cli.py` output.
+4. `cli.py` output and the CSV column.
 5. README and changelog.
 6. Release 0.14.0, with every host that shares a dump upgraded before the
    next scheduled refresh on any of them.
@@ -179,16 +192,33 @@ Each against a git repo made in a temporary directory, as the scan tests are.
 
 Draft, not started. No code has been written and no branch exists.
 
-Open questions, for the owner:
+Questions, numbered once:
 
-1. Should a note removed from a clone ever leave the catalog? Decision 4
-   says no, since a scan cannot tell "removed" from "this clone never had
-   it". If removal should propagate, the plan needs a per-host record of what
-   each host last saw, which is a larger design.
-2. Should the CSV export carry anything about notes, such as a count per
-   repo? Decision 8 says no.
-3. Should notes of every ref be collected, or only `refs/notes/commits`? The
-   plan collects every ref under `refs/notes/` and records which.
+1. Should a note removed from a clone ever leave the catalog? **Settled
+   2026-12-07: no.** The scan never deletes a note, and the README's notes
+   section documents it (decision 4).
+2. Should the CSV export carry anything about notes? **Settled 2026-12-07:
+   yes, a count per repo, shown only where the collection has run**, like the
+   other columns that need their own collection (decision 8).
+3. Should notes of every ref be collected, or only `refs/notes/commits`?
+   Open. `refs/notes/commits` is the one `git notes add` writes and `git log`
+   shows. Any other ref exists only where a person or a tool passed `--ref`,
+   as review and build tools do. Collecting every ref costs the `ref` column
+   and may take in machine-written notes; collecting only the default drops
+   the column and misses the rest. The plan collects every ref and records
+   which: leaving a ref out later is a filter, while adding refs later
+   changes the table's key.
+4. How does the export know a repo's notes were collected? Open, raised by
+   the answer to question 2. Two ways:
+   - Treat a repo as collected when the catalog holds branch rows for it,
+     which means a scan read a clone of it on some host. No schema change
+     beyond the `notes` table. It is wrong for one case: a repo last scanned
+     before this version shows `0` until the next scan.
+   - Add a `notes_scanned_at` column to `repositories`, set by the scan.
+     Exact, but it alters an existing table, so it needs the package's first
+     migration, and it changes the `repositories` rows in `repos.sql`.
+
+   The plan leans to the first, and decision 7 (no migration code) assumes it.
 
 Not verified: how long `git notes list` and the batch read take on a repo
 with thousands of notes.
