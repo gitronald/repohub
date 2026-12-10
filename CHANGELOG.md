@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `repohub -V` is the short form of `--version`. `-v` is no longer accepted.
+- `repohub --version` prints plain text, with no color on a terminal.
+
 ## [0.13.1] - 2026-12-07
 
 ### Added

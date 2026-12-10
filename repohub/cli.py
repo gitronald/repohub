@@ -111,11 +111,7 @@ def _describe_account(config: Config) -> str:
 
 def _version_callback(value: bool) -> None:
     if value:
-        # A pale yellow and a light lavender; echo drops the color when
-        # stdout is not a terminal.
-        name = typer.style("repohub", fg=(0xEB, 0xD5, 0xA5))
-        number = typer.style(__version__, fg=(0xC8, 0xB0, 0xF5))
-        typer.echo(f"{name} {number}")
+        typer.echo(f"repohub {__version__}")
         raise typer.Exit()
 
 
@@ -124,7 +120,7 @@ def options(
     version: bool = typer.Option(
         False,
         "--version",
-        "-v",
+        "-V",
         callback=_version_callback,
         is_eager=True,
         help="Show the installed repohub version and exit.",

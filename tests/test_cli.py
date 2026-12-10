@@ -285,7 +285,7 @@ def test_update_repo_passes_each_skip_flag_to_the_fetch(cli_env, monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("flag", ["--version", "-v"])
+@pytest.mark.parametrize("flag", ["--version", "-V"])
 def test_version_flag_prints_installed_version(flag):
     result = CliRunner().invoke(app, [flag])
 
