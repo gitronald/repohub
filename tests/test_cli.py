@@ -311,13 +311,10 @@ def test_version_matches_pyproject():
     assert __version__ == declared["project"]["version"]
 
 
-def test_version_flag_colors_name_and_number_on_a_terminal():
+def test_version_flag_is_plain_text_on_a_terminal():
     result = CliRunner().invoke(app, ["--version"], color=True)
 
-    assert result.output == (
-        f"\x1b[38;2;235;213;165mrepohub\x1b[0m "
-        f"\x1b[38;2;200;176;245m{__version__}\x1b[0m\n"
-    )
+    assert result.output == f"repohub {__version__}\n"
 
 
 def test_topics_export_leaves_out_repos_the_account_does_not_own(cli_env, sample_repo):
