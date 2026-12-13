@@ -248,7 +248,8 @@ def update_languages(
     """Store a repository's language sizes in bytes, as GitHub reports them.
 
     An empty mapping is stored as ``{}``, fetched with no code found, which a
-    reader can tell from ``NULL``, never fetched.
+    reader can tell from ``NULL``, never fetched. A repo whose languages call is
+    skipped or fails is not written, so it keeps the value it had.
     """
     conn.execute(
         "UPDATE repositories SET languages = ? WHERE url = ?",
