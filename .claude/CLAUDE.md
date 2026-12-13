@@ -23,18 +23,16 @@ Typer CLI (`cli.py`) orchestrating these modules. Commands that share a subject 
 
 - **Configuration** (`config.py`) - The data directory, repos directory, and account, resolved from a flag (`--data-dir`, `--repos-dir`, `update --user`), the environment, the per-host config file, then defaults. `repohub config` shows and sets them
 - **GitHub API** (`github_api.py`) - PyGithub wrapper for fetching repo metadata, commit stats, READMEs, and languages. An API error raises, apart from a missing README and an empty repo, so a failed request never reads as an empty answer
-- **Database** (`db.py`) - SQLite with upsert-based operations. Four tables: `repositories`, `readmes`, `commits`, `branches`. Rows are written by the `upsert_*` functions, and columns with their own API call by `update_commit_stats` and `update_languages`. There is no migration code: `init_db` only creates what is missing. Foreign keys are not enforced, so `delete_missing_repos` deletes a repo's README, commits, and branches itself. Connections via `get_connection()` context manager with `sqlite3.Row` factory
-- **Fetch orchestration** (`fetch.py`) - Coordinates API calls and DB writes. `fetch_repos` upserts the listing fields of every repo, fetches in full only repos that are new, pushed since their last full fetch, or missing stats (all with `force`), commits each repo as it finishes, and deletes repos gone from GitHub within the affiliations it listed (`delete_missing_repos`). `fetched_at` moves only on a full fetch with nothing skipped or failed. `refresh` chains load, fetch, local scan, and dump
-- **Local scanning** (`scan.py`) - Git subprocess calls to populate commits/branches tables from local clones. Commits for owned repos only, and a scanned repo's branch rows are replaced. Also `get_local_status`/`local_status`, behind `repohub local status`: dirty, unpushed, or upstream-less clones, read-only and never stored
-- **Dump and load** (`dump.py`) - `repos.sql`, a deterministic text dump with commits of owned repos only, and the rebuild of `repos.db` from it, which keeps commits as a union of the dump and the local database, and fills in `languages` and branches for repos where the kept side has none (`--dump-only` takes the dump alone). Both `load` and `dump` record the dump's hash in a `load_state` table, so a load of a dump the database already matches does nothing
+- **Database** (`db.py`) - SQLite, upsert-based, four tables (`repositories`, `readmes`, `commits`, `branches`); the docstrings in `db.py` have the rules. No migrations, and foreign keys are not enforced. Columns with their own API call are written by `update_commit_stats` and `update_languages`, not the `upsert_*` functions
+- **Fetch orchestration** (`fetch.py`) - API calls and DB writes; `fetch_repos` and `refresh` docstrings give the rules
+- **Local scanning** (`scan.py`) - git calls to fill commits and branches; `local status` is read-only
+- **Dump and load** (`dump.py`) - `repos.sql`, a deterministic text dump, and the rebuild of `repos.db` from it; the `load_dump` docstring gives the merge rules
 - **Export** (`export.py`) - CSV export from DB
 - **Topics** (`topics.py`) - Reading and changing GitHub topics through `gh`, one repo or in bulk from a CSV
 - **Ownership guard** (`guard.py`) - `require_owned`, which every command that writes to GitHub resolves its target through
 - **Progress** (`progress.py`) - A bar on a terminal, one line per item elsewhere, for the fetch and scan loops
 
 Data flow: GitHub API -> `fetch.py` -> `db.py` -> SQLite (`repos.db` in the data directory). Other tools read the catalog as files (the README's Data section).
-
-A repo's language breakdown is stored in the `languages` column as JSON text, bytes per language ordered largest first then by name (`serialize_languages`): `NULL` means never fetched, `{}` means no code. It is written by `update_languages`, not the repository upserts, so a skipped or failed languages call keeps the stored value.
 
 Topics are stored semicolon-delimited in the `topics` column. The `topics` commands shell out to the `gh` CLI (`topics.py`).
 
