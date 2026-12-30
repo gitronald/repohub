@@ -140,6 +140,10 @@ def test_pygithub_rate_limit_notices_are_shown():
     import repohub.github_api  # noqa: F401  (the import sets the level)
 
     assert logging.getLogger("github.GithubRetry").isEnabledFor(logging.INFO)
+    # Enabled is not enough: without a stream handler the notice goes nowhere,
+    # and with two it prints twice.
+    handlers = logging.getLogger("github").handlers
+    assert [type(h) for h in handlers].count(logging.StreamHandler) == 1
 
 
 class StubAccount:

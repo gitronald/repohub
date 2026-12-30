@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - `repohub -V` is the short form of `--version`. `-v` is no longer accepted.
 - `repohub --version` prints plain text, with no color on a terminal.
+- PyGithub 2.11 or newer is required.
 
 ## [0.13.1] - 2026-12-07
 
