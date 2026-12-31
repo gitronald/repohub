@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-30
+
 ### Changed
 
 - `repohub -V` is the short form of `--version`. `-v` is no longer accepted.
