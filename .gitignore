@@ -1,3 +1,4 @@
+.archive/
 .claude/*
 !.claude/CLAUDE.md
 .hypothesis/
