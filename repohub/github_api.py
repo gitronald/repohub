@@ -13,11 +13,15 @@ from github.Repository import Repository
 
 from .db import AFFILIATIONS
 
-# PyGithub sets its logger to INFO with a stderr handler on import, so its
-# requester's notices, such as "Following Github server redirection" for a
-# renamed repo, land in the middle of a progress line. Only the requester is
-# quieted: the retry logic says at INFO that it is waiting for the rate limit
-# to reset, which can take an hour, and warnings and errors still show.
+# PyGithub leaves its log output to the application (since 2.11), and repohub
+# wants it on stderr: the retry logic says at INFO that it is waiting for the
+# rate limit to reset, which can take an hour, and warnings and errors should
+# show too. Only the requester is quieted, since its notices, such as "Following
+# Github server redirection" for a renamed repo, land in the middle of a
+# progress line.
+_pygithub_logger = logging.getLogger("github")
+_pygithub_logger.setLevel(logging.INFO)
+_pygithub_logger.addHandler(logging.StreamHandler())
 logging.getLogger("github.Requester").setLevel(logging.WARNING)
 
 EMPTY_REPO_STATUS = 409
